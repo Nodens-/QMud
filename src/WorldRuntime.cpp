@@ -7455,22 +7455,6 @@ namespace
 	}
 #endif
 
-	QString appendNumberBeforeExtension(const QString &filePath, int number)
-	{
-		const QFileInfo info(filePath);
-		const QString   dir    = info.path();
-		const QString   suffix = info.completeSuffix();
-		QString         stem   = info.completeBaseName();
-		if (stem.isEmpty())
-			stem = info.fileName();
-		QString numbered = QStringLiteral("%1-%2").arg(stem).arg(number);
-		if (!suffix.isEmpty())
-			numbered += QStringLiteral(".%1").arg(suffix);
-		if (dir.isEmpty() || dir == QStringLiteral("."))
-			return numbered;
-		return QDir(dir).filePath(numbered);
-	}
-
 	QString makeAbsolutePath(const QString &fileName, const QString &workingDir)
 	{
 		if (fileName.isEmpty())
@@ -22573,6 +22557,7 @@ int WorldRuntime::openLog(const QString &logFileName, bool append)
 	else
 		mode |= QIODevice::Truncate;
 
+	QMudBulkLogCompression::cancel();
 	if (!m_logFile.open(mode))
 		return eCouldNotOpenFile;
 
@@ -22640,20 +22625,14 @@ bool WorldRuntime::logRotateGzipEnabled() const
 QString WorldRuntime::buildRotatedLogFileName(const QString &previousFileName) const
 {
 	const QString baseName  = m_logRotationBaseFileName.isEmpty() ? m_logFileName : m_logRotationBaseFileName;
-	QString       candidate = baseName;
-	int           index     = 2;
-	while (candidate == previousFileName || QFileInfo::exists(candidate) ||
-	       QFileInfo::exists(candidate + QStringLiteral(".gz")))
-	{
-		candidate = appendNumberBeforeExtension(baseName, index);
-		++index;
-	}
-	return candidate;
+	return qmudNextAvailableLogFileName(baseName, previousFileName);
 }
 
-bool WorldRuntime::gzipFileInPlace(const QString &sourceFileName, QString *errorMessage)
+bool WorldRuntime::gzipFileInPlace(const QString &sourceFileName, QString *errorMessage) const
 {
-	return qmudGzipFileInPlace(sourceFileName, errorMessage);
+	const auto collisionPolicy = logRotateLimitBytes() > 0 ? QMudLogArchiveCollision::Number
+	                                                      : QMudLogArchiveCollision::Replace;
+	return qmudGzipFileInPlace(sourceFileName, collisionPolicy, errorMessage, m_logRotationBaseFileName);
 }
 
 int WorldRuntime::rotateLogFile()
@@ -22677,6 +22656,7 @@ int WorldRuntime::rotateLogFile()
 			reportLogDiagnostic(gzipError);
 	}
 
+	QMudBulkLogCompression::cancel();
 	const QString nextFileName = buildRotatedLogFileName(previousFileName);
 	m_logFileName              = nextFileName;
 	m_logFile.setFileName(nextFileName);
@@ -22686,6 +22666,7 @@ int WorldRuntime::rotateLogFile()
 		reportLogDiagnostic(openError);
 		m_logFileName = previousFileName;
 		m_logFile.setFileName(previousFileName);
+		QMudBulkLogCompression::cancel();
 		const bool reopenedPrevious = m_logFile.open(QIODevice::WriteOnly | QIODevice::Append);
 		if (!reopenedPrevious)
 			reportLogDiagnostic(

@@ -847,6 +847,7 @@ end
 				runtime.setWorldAttribute(QStringLiteral("port"), QStringLiteral("4100"));
 				runtime.setWorldAttribute(QStringLiteral("auto_log_file_name"),
 				                          QStringLiteral("original.log"));
+				runtime.setWorldAttribute(QStringLiteral("log_rotate_mb"), QStringLiteral("0"));
 				runtime.setWorldAttribute(QStringLiteral("log_rotate_gzip"), QStringLiteral("1"));
 				QCOMPARE(runtime.openLog(QString(), true), eOK);
 				QVERIFY(QDir(directory.path()).mkdir(QStringLiteral("original.log.gz")));

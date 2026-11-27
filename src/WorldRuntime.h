@@ -8926,7 +8926,7 @@ class WorldRuntime : public QObject
 		 * @param errorMessage Optional output error message.
 		 * @return `true` when compression succeeds.
 		 */
-		static bool           gzipFileInPlace(const QString &sourceFileName, QString *errorMessage);
+		bool                  gzipFileInPlace(const QString &sourceFileName, QString *errorMessage) const;
 		/**
 		 * @brief Collects a logging diagnostic or presents it using the normal logging behavior.
 		 * @param message Diagnostic text in occurrence order.
