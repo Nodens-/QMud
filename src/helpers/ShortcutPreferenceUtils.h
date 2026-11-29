@@ -9,9 +9,11 @@
 #ifndef QMUD_SHORTCUTPREFERENCEUTILS_H
 #define QMUD_SHORTCUTPREFERENCEUTILS_H
 
+// ReSharper disable once CppUnusedIncludeDirective
 #include <QHash>
 #include <QKeySequence>
 #include <QList>
+#include <QSet>
 #include <QString>
 
 class QKeyEvent;
@@ -80,15 +82,17 @@ namespace QMudShortcutPreferenceUtils
 	acceptedOverrideOwnersByPortableShortcut(const QHash<QString, QString> &overrideTextByPreferenceKey);
 	/**
 	 * @brief Resolves all effective shortcuts using AppController global preferences.
+	 * @param overrides Optional destination for the action identifiers with accepted explicit overrides.
 	 * @return Shortcut lists keyed by stable shortcut/action identifier.
 	 */
-	[[nodiscard]] QHash<QString, QList<QKeySequence>> effectiveShortcutMapForAppPreferences();
+	[[nodiscard]] QHash<QString, QList<QKeySequence>>
+	                   effectiveShortcutMapForAppPreferences(QSet<QString> *overrides = nullptr);
 	/**
 	 * @brief Returns whether sequence is reserved for per-world macro slots.
 	 * @param sequence Shortcut sequence.
 	 * @return `true` when the sequence must not be assigned globally.
 	 */
-	[[nodiscard]] bool                                isReservedMacroShortcut(const QKeySequence &sequence);
+	[[nodiscard]] bool isReservedMacroShortcut(const QKeySequence &sequence);
 	/**
 	 * @brief Returns whether event matches a sequence exactly.
 	 * @param event Key event.

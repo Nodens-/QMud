@@ -176,6 +176,20 @@ namespace
 		    QStringLiteral("Ctrl+Up"));
 		add(QStringLiteral("DisplayLineDown"), QStringLiteral("Display"), QStringLiteral("Buffer Line Down"),
 		    QStringLiteral("Ctrl+Down"));
+		add(QStringLiteral("OutputReviewPreviousLine"), QStringLiteral("Display"),
+		    QStringLiteral("Output Review Previous Line"), QStringLiteral("Ctrl+Meta+Shift+Up"));
+		add(QStringLiteral("OutputReviewNextLine"), QStringLiteral("Display"),
+		    QStringLiteral("Output Review Next Line"), QStringLiteral("Ctrl+Meta+Shift+Down"));
+		add(QStringLiteral("OutputReviewPreviousWord"), QStringLiteral("Display"),
+		    QStringLiteral("Output Review Previous Word"), QStringLiteral("Ctrl+Meta+Shift+Left"));
+		add(QStringLiteral("OutputReviewNextWord"), QStringLiteral("Display"),
+		    QStringLiteral("Output Review Next Word"), QStringLiteral("Ctrl+Meta+Shift+Right"));
+		add(QStringLiteral("OutputReviewLineStart"), QStringLiteral("Display"),
+		    QStringLiteral("Output Review Line Start"), QStringLiteral("Ctrl+Meta+Shift+Home"));
+		add(QStringLiteral("OutputReviewLineEnd"), QStringLiteral("Display"),
+		    QStringLiteral("Output Review Line End"), QStringLiteral("Ctrl+Meta+Shift+End"));
+		add(QStringLiteral("OutputReviewLive"), QStringLiteral("Display"),
+		    QStringLiteral("Output Review Return to Live"), QStringLiteral("Ctrl+Meta+Shift+Space"));
 		add(QStringLiteral("ActivityList"), QStringLiteral("Display"), QStringLiteral("Activity List"),
 		    QStringLiteral("Shift+Ctrl+L"));
 		add(QStringLiteral("FreezeOutput"), QStringLiteral("Display"), QStringLiteral("Pause Output"),
@@ -408,10 +422,8 @@ namespace
 	}
 
 	QHash<QString, QList<QKeySequence>>
-	effectiveShortcutMapFromOverrides(const QHash<QString, QString> &overrideTextByPreferenceKey)
+	effectiveShortcutMapFromResolution(const ShortcutOverrideResolution &resolution)
 	{
-		const ShortcutOverrideResolution resolution = resolveShortcutOverrides(overrideTextByPreferenceKey);
-
 		QHash<QString, QList<QKeySequence>> effectiveById;
 		effectiveById.reserve(QMudShortcutPreferenceUtils::shortcutDefinitions().size());
 		for (const ShortcutDefinition &definition : QMudShortcutPreferenceUtils::shortcutDefinitions())
@@ -510,7 +522,7 @@ namespace QMudShortcutPreferenceUtils
 		return resolveShortcutOverrides(overrideTextByPreferenceKey).acceptedOwnerByPortableShortcut;
 	}
 
-	QHash<QString, QList<QKeySequence>> effectiveShortcutMapForAppPreferences()
+	QHash<QString, QList<QKeySequence>> effectiveShortcutMapForAppPreferences(QSet<QString> *const overrides)
 	{
 		QHash<QString, QString> overrideTextByPreferenceKey;
 		if (const AppController *app = AppController::instance())
@@ -523,7 +535,15 @@ namespace QMudShortcutPreferenceUtils
 					overrideTextByPreferenceKey.insert(definition.preferenceKey, overrideText);
 			}
 		}
-		return effectiveShortcutMapFromOverrides(overrideTextByPreferenceKey);
+		const ShortcutOverrideResolution resolution = resolveShortcutOverrides(overrideTextByPreferenceKey);
+		if (overrides)
+		{
+			overrides->clear();
+			for (auto it = resolution.acceptedOverridesById.keyBegin();
+			     it != resolution.acceptedOverridesById.keyEnd(); ++it)
+				overrides->insert(*it);
+		}
+		return effectiveShortcutMapFromResolution(resolution);
 	}
 
 	bool isReservedMacroShortcut(const QKeySequence &sequence)

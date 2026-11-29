@@ -102,11 +102,10 @@ namespace
 				}
 				break;
 			case QMudAccessibleTextUtils::TextBoundaryQuery::After:
-				if (rangeStart > localOffset)
-				{
-					selectedStart = rangeStart;
-					selectedEnd   = rangeEnd;
-				}
+				if (rangeStart <= localOffset)
+					continue;
+				selectedStart = rangeStart;
+				selectedEnd   = rangeEnd;
 				break;
 			}
 			break;
@@ -122,6 +121,13 @@ namespace
 	}
 
 } // namespace
+
+QMudAccessibleTextUtils::TextBoundaryResult
+QMudAccessibleTextUtils::wordBoundaryInLine(const QString &line, const int column,
+                                            const TextBoundaryQuery query)
+{
+	return boundaryTextInLine(line, 0, column, TextBoundaryKind::Word, query).result;
+}
 
 void QMudAccessibleTextUtils::LineOffsetIndex::clear()
 {

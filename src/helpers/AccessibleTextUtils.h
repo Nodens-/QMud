@@ -55,6 +55,16 @@ namespace QMudAccessibleTextUtils
 	};
 
 	/**
+	 * @brief Finds a word boundary within a single line.
+	 * @param line Text of the logical line.
+	 * @param column UTF-16 column, or -1 to search forward from before the first word.
+	 * @param query Boundary query direction.
+	 * @return Matching text and local offsets, or an empty result.
+	 */
+	[[nodiscard]] TextBoundaryResult wordBoundaryInLine(const QString &line, int column,
+	                                                    TextBoundaryQuery query);
+
+	/**
 	 * @brief Line and column position in the accessible text model.
 	 */
 	struct TextPosition
