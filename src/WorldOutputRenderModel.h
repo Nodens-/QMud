@@ -106,6 +106,7 @@ class WorldOutputRenderModel final
 				int               oldLineCount{0};
 				int               newLineCount{0};
 				bool              tailLineMutated{false};
+				bool              tailRuntimeSourcesUnchanged{false};
 				bool              headLineMutated{false};
 				int               headTrimCount{0};
 				int               stablePrefixCount{0};
@@ -163,6 +164,7 @@ class WorldOutputRenderModel final
 		QString                          m_nativePartialOutputText;
 		QVector<WorldRuntime::StyleSpan> m_nativePartialOutputSpans;
 		quint64                          m_nativePartialOutputRevision{0};
+		qint64                           m_nativePartialReservedLineNumber{0};
 		quint64                          m_lastCompletedPartialRevision{0};
 		qint64                           m_lastCompletedPartialRuntimeLineNumber{0};
 		int                              m_nativeCachedRuntimeCount{0};

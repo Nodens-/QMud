@@ -39,6 +39,7 @@
 #include <QVector>
 #include <QWidget>
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <span>
@@ -1177,6 +1178,36 @@ class WorldView : public QWidget
 			QtAccessibility,
 			MushReader,
 		};
+		/** @brief Keyboard review actions in shortcut cache order. */
+		enum class OutputReviewAction
+		{
+			PreviousLine,
+			NextLine,
+			PreviousWord,
+			NextWord,
+			LineStart,
+			LineEnd,
+			Live,
+			Count,
+		};
+		/** @brief Resolved bindings for one output review action. */
+		struct OutputReviewBindings
+		{
+				QList<QKeySequence> shortcuts;
+				bool                userConfigured{false};
+		};
+		/**
+		 * @brief Resolves the output review action for a key in the current world.
+		 * @param event Key event to match.
+		 * @return Matching review action, or no action.
+		 */
+		[[nodiscard]] std::optional<OutputReviewAction> outputReviewAction(const QKeyEvent *event) const;
+		/**
+		 * @brief Handles an output review shortcut without moving command focus.
+		 * @param event Key event to handle.
+		 * @return Whether an output review binding consumed the event.
+		 */
+		bool                                            handleOutputReviewShortcut(QKeyEvent *event) const;
 		/**
 		 * @brief One pending accessible text event expressed against the preceding document state.
 		 */
@@ -1467,8 +1498,8 @@ class WorldView : public QWidget
 		 */
 		[[nodiscard]] bool                               qtAccessibilityOutputSpeechEnabled() const;
 		/**
-		 * @brief Resolves the current output-review speech/event owner.
-		 * @return Active review speech target, or `None` when review speech is muted.
+		 * @brief Resolves the current output-review speech and event target.
+		 * @return The review speech owner, or `None` when speech is muted.
 		 */
 		[[nodiscard]] AccessibleOutputReviewSpeechTarget accessibleOutputReviewSpeechTarget() const;
 		/**
@@ -1478,7 +1509,7 @@ class WorldView : public QWidget
 		[[nodiscard]] bool                               accessibleOutputCursorEventsEnabled() const;
 		/**
 		 * @brief Returns whether output cursor and selection accessibility events may be emitted.
-		 * @param speechTarget Resolved review speech/event target.
+		 * @param speechTarget Resolved speech target, or `None` for caret movement without speech.
 		 * @return `true` when @p speechTarget allows events.
 		 */
 		[[nodiscard]] static bool
@@ -1523,7 +1554,7 @@ class WorldView : public QWidget
 		                                        AccessibleOutputReviewSpeechTarget speechTarget,
 		                                        int selectionStart = -1, int selectionEnd = -1) const;
 		/**
-		 * @brief Emits review/search speech and accessible events for an accessible text range.
+		 * @brief Reports a viewport or search review range when the keyboard caret is inactive.
 		 * @param lines Native render lines.
 		 * @param lineIndex Zero-based render line that should be spoken.
 		 * @param cursorOffset Accessible cursor offset.
@@ -2541,10 +2572,12 @@ class WorldView : public QWidget
 		 * @param headTrimCount Number of trimmed head logical lines, when applicable.
 		 * @param stablePrefixCount Number of stable render lines before a middle restitch.
 		 * @param headLineMutated `true` when the post-trim head logical line text changed.
+		 * @param tailRuntimeSourcesUnchanged Whether existing runtime fragments in the tail retain their offsets.
 		 */
 		void bumpNativeRenderLineCacheRevision(NativeRenderCacheDeltaKind kind, int oldLineCount,
 		                                       bool tailLineMutated = false, int headTrimCount = 0,
-		                                       int stablePrefixCount = 0, bool headLineMutated = false) const;
+		                                       int stablePrefixCount = 0, bool headLineMutated = false,
+		                                       bool tailRuntimeSourcesUnchanged = false) const;
 		/**
 		 * @brief Advances native render cache revision for a runtime range restitch.
 		 * @param oldLineCount Native render-line count before mutation.
@@ -2646,6 +2679,69 @@ class WorldView : public QWidget
 				QString                         fragmentSnapshot;
 				bool                            valid{false};
 		};
+		/** @brief Location of a reviewed fragment reported by the renderer. */
+		struct OutputKeyboardReviewSourceLocation
+		{
+				int row{-1};
+				int start{0};
+				int length{0};
+		};
+		/** @brief Keyboard caret position and its backing output source. */
+		struct OutputKeyboardReview
+		{
+				NativeOutputPosition     position;
+				NativeOutputSourceAnchor source;
+				bool                     needsSourceResolution{false};
+				bool                     pendingFind{false}; ///< Find seed awaiting a keyboard review action.
+				OutputKeyboardReviewSourceLocation rebuiltSource{};
+		};
+		/**
+		 * @brief Returns the keyboard anchor for the shared render model being rebuilt.
+		 * @return The view owning the anchor, or null when none belongs to this committed model.
+		 */
+		[[nodiscard]] const WorldView *outputKeyboardReviewOwnerForRenderUpdate() const;
+		/**
+		 * @brief Captures the review source and any reserved runtime identity for a partial line.
+		 * @param lines Current native render lines.
+		 * @param position Keyboard review position to anchor.
+		 * @return Source fragment and offset for the position.
+		 */
+		[[nodiscard]] NativeOutputSourceAnchor
+		captureOutputKeyboardReviewSource(const NativeOutputRenderLines &lines,
+		                                  const NativeOutputPosition    &position) const;
+		/**
+		 * @brief Converts a rebuilt runtime span into the caret's fragment location.
+		 * @param row Render row containing the span.
+		 * @param span Rendered coordinates of the matching runtime source.
+		 * @return Location of the requested fragment, with zero length when its prefix disappeared.
+		 */
+		[[nodiscard]] OutputKeyboardReviewSourceLocation
+		     outputKeyboardReviewSourceLocation(int                                              row,
+			                                    const WorldOutputRenderModel::RuntimeSourceSpan &span) const;
+		/**
+		 * @brief Updates the review caret using the renderer's known fragment coordinates.
+		 * @param lines Current render rows.
+		 * @param location Exact coordinates of the current source fragment.
+		 */
+		void rebaseOutputKeyboardReviewSource(const NativeOutputRenderLines            &lines,
+		                                      const OutputKeyboardReviewSourceLocation &location) const;
+		/**
+		 * @brief Rebases the keyboard review caret through one published render change.
+		 * @param delta Shared render revision to consume.
+		 */
+		void transformOutputKeyboardReview(const NativeRenderCacheDelta &delta) const;
+		/**
+		 * @brief Resolves the keyboard review caret against the current output.
+		 * @param lines Current native render lines.
+		 * @return Current review position, or an invalid position when there is no keyboard caret.
+		 */
+		[[nodiscard]] NativeOutputPosition
+		     outputKeyboardReviewPosition(const NativeOutputRenderLines &lines) const;
+		/**
+		 * @brief Moves the keyboard review caret and speaks the requested output.
+		 * @param action Keyboard review action to perform.
+		 */
+		void moveOutputKeyboardReview(OutputReviewAction action) const;
 		/**
 		 * @brief One rendered source fragment used to translate source and render coordinates.
 		 */
@@ -2696,11 +2792,13 @@ class WorldView : public QWidget
 		 * @brief Transforms one render position through a native render-cache delta.
 		 * @param position Position to transform in place.
 		 * @param delta Render-cache delta to apply.
+		 * @param trackTailMutation Whether the tail mutation can change the endpoint's source.
 		 * @return Transform result describing whether source-fragment resolution remains necessary.
 		 */
 		[[nodiscard]] static NativeOutputEndpointDeltaTransform
 		     transformNativeOutputEndpointForDelta(NativeOutputPosition         &position,
-			                                       const NativeRenderCacheDelta &delta);
+			                                       const NativeRenderCacheDelta &delta,
+			                                       bool                          trackTailMutation = true);
 		/**
 		 * @brief Transforms active native output selection endpoints through a render-cache delta.
 		 * @param delta Render-cache delta to apply.
@@ -2863,8 +2961,9 @@ class WorldView : public QWidget
 		/**
 		 * @brief Clears native output selection state.
 		 * @param notify Emit selection changed flow when state changes.
+		 * @param preserveFindReview Keep a pending Find review position when a render edit clears selection.
 		 */
-		void               clearNativeOutputSelection(bool notify = true);
+		void               clearNativeOutputSelection(bool notify = true, bool preserveFindReview = false);
 		/**
 		 * @brief Applies pending render-cache remapping to native selection line indices.
 		 * @param lines Current native render lines.
@@ -3578,6 +3677,7 @@ class WorldView : public QWidget
 		    AccessibleOutputReviewTargetKind::None};
 		mutable int                          m_accessibleOutputReviewLastNotifiedCursorOffset{-1};
 		mutable int                          m_accessibleOutputReviewLastNotifiedScrollValue{-1};
+		mutable std::optional<OutputKeyboardReview> m_outputKeyboardReview;
 		mutable int                          m_nativeRenderCacheFullRebuilds{0};
 		mutable int                          m_nativeRenderCacheSoftRebuilds{0};
 		mutable int                          m_nativeRenderCacheIncrementalUpdates{0};
@@ -3682,6 +3782,8 @@ class WorldView : public QWidget
 		QList<QKeySequence>                        m_outputSplitStartShortcuts;
 		QList<QKeySequence>                        m_outputSplitEndShortcuts;
 		QList<QKeySequence>                        m_recallLastWordShortcuts;
+		std::array<OutputReviewBindings, static_cast<std::size_t>(OutputReviewAction::Count)>
+		                                           m_outputReviewBindings;
 		bool                                       m_confirmBeforeReplacingTyping{false};
 		bool                                       m_doubleClickInserts{false};
 		bool                                       m_doubleClickSends{false};

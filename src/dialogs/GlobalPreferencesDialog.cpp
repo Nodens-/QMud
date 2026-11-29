@@ -1530,6 +1530,7 @@ QWidget *GlobalPreferencesDialog::buildLoggingPage()
 		    };
 		    for (const QString &openLogPath : app->activeOpenWorldLogFiles())
 			    openLogPathKeys.insert(toPathKey(openLogPath));
+		    const quint64 bulkJob = QMudBulkLogCompression::begin();
 
 		    compressLogsButton->setEnabled(false);
 		    const QPointer<GlobalPreferencesDialog> dialogGuard(this);
@@ -1540,17 +1541,23 @@ QWidget *GlobalPreferencesDialog::buildLoggingPage()
 				    int         compressedCount{0};
 				    int         skippedCount{0};
 				    int         inUseSkippedCount{0};
+				    bool        cancelled{false};
 				    QStringList failures;
 		    };
 
 		    QThreadPool::globalInstance()->start(
-		        [absoluteDir, openLogPathKeys, toPathKey, dialogGuard, buttonGuard]()
+		        [absoluteDir, openLogPathKeys, toPathKey, dialogGuard, buttonGuard, bulkJob]()
 		        {
 			        CompressionSummary summary;
 			        QDirIterator       it(absoluteDir, QDir::Files | QDir::NoDotAndDotDot,
-			                              QDirIterator::Subdirectories);
+					                      QDirIterator::Subdirectories);
 			        while (it.hasNext())
 			        {
+				        if (!QMudBulkLogCompression::isCurrent(bulkJob))
+				        {
+					        summary.cancelled = true;
+					        break;
+				        }
 				        const QString filePath = it.next();
 				        if (openLogPathKeys.contains(toPathKey(filePath)))
 				        {
@@ -1569,12 +1576,18 @@ QWidget *GlobalPreferencesDialog::buildLoggingPage()
 				        }
 
 				        QString gzipError;
-				        if (qmudGzipFileInPlace(filePath, &gzipError))
+				        if (qmudGzipFileInPlace(filePath, QMudLogArchiveCollision::Number, &gzipError, {},
+						                        bulkJob))
 				        {
 					        ++summary.compressedCount;
 				        }
 				        else
 				        {
+					        if (gzipError.isEmpty() && !QMudBulkLogCompression::isCurrent(bulkJob))
+					        {
+						        summary.cancelled = true;
+						        break;
+					        }
 					        if (gzipError.isEmpty())
 						        gzipError = QStringLiteral("Unknown error.");
 					        summary.failures.push_back(QStringLiteral("%1: %2").arg(filePath, gzipError));
@@ -1595,29 +1608,33 @@ QWidget *GlobalPreferencesDialog::buildLoggingPage()
 					            if (!dialogGuard)
 						            return;
 
+					            const QString notice = summary.cancelled
+								                           ? QStringLiteral("Bulk compression stopped.\n\n")
+								                           : QString();
 					            if (!summary.failures.isEmpty())
 					            {
 						            QMessageBox::warning(
 						                dialogGuard, QStringLiteral("Compress Logs"),
-						                QStringLiteral(
-						                    "Compressed %1 file(s), skipped %2 existing .gz file(s), "
-						                    "skipped %3 file(s) currently in use, failed %4 file(s).\n\n"
-						                    "First error:\n%5")
-						                    .arg(summary.compressedCount)
-						                    .arg(summary.skippedCount)
-						                    .arg(summary.inUseSkippedCount)
-						                    .arg(summary.failures.size())
-						                    .arg(summary.failures.front()));
+						                notice +
+						                    QStringLiteral(
+						                        "Compressed %1 file(s), skipped %2 existing .gz file(s), "
+						                        "skipped %3 file(s) currently in use, failed %4 file(s).\n\n"
+						                        "First error:\n%5")
+						                        .arg(summary.compressedCount)
+						                        .arg(summary.skippedCount)
+						                        .arg(summary.inUseSkippedCount)
+						                        .arg(summary.failures.size())
+						                        .arg(summary.failures.front()));
 						            return;
 					            }
 
 					            QMessageBox::information(
 					                dialogGuard, QStringLiteral("Compress Logs"),
-					                QStringLiteral("Compressed %1 file(s), skipped %2 existing .gz "
-					                               "file(s), skipped %3 file(s) currently in use.")
-					                    .arg(summary.compressedCount)
-					                    .arg(summary.skippedCount)
-					                    .arg(summary.inUseSkippedCount));
+					                notice + QStringLiteral("Compressed %1 file(s), skipped %2 existing .gz "
+									                        "file(s), skipped %3 file(s) currently in use.")
+					                             .arg(summary.compressedCount)
+					                             .arg(summary.skippedCount)
+					                             .arg(summary.inUseSkippedCount));
 				            },
 				            Qt::QueuedConnection);
 			        }

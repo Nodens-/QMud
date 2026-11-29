@@ -9,6 +9,7 @@
 #include "AcceptingWorldSocketService.h"
 #include "AppController.h"
 #include "ColorPacking.h"
+#include "LogCompressionUtils.h"
 #include "LuaCallbackEngine.h"
 #include "LuaExecutor.h"
 #include "LuaExecutorWorker.h"
@@ -806,6 +807,10 @@ class tst_LuaCallbackEngine final : public QObject
 		/** @brief Preserves old-room trigger observations before queued GMCP movement. */
 		void incomingTriggerOvertakesQueuedGmcpMovement();
 		void closeLogCompressesFileOpenedByPostambleRotation();
+		/** @brief Verifies compressed log collision policies for closing, rotating, and bulk compression. */
+		void compressedLogCollisionsPreserveArchivesWhenNumbering();
+		/** @brief Verifies world log opens and rotation stop an existing bulk compression job. */
+		void worldLogOpenAndRotationCancelBulkCompression();
 		void causalSnapshotRebasesRuntimeCounterMutations();
 		void callbackColourMutationUpdatesWorldModifiedSnapshot();
 		void callbackBackgroundColourDoesNotDirtyWorldSnapshot();
@@ -26592,6 +26597,105 @@ void tst_LuaCallbackEngine::closeLogCompressesFileOpenedByPostambleRotation()
 	QVERIFY(QFileInfo::exists(logs.filePath(QStringLiteral("session.log.gz"))));
 	QVERIFY(QFileInfo::exists(logs.filePath(QStringLiteral("session-2.log.gz"))));
 	QVERIFY(!QFileInfo::exists(logs.filePath(QStringLiteral("session-2.log"))));
+}
+
+void tst_LuaCallbackEngine::compressedLogCollisionsPreserveArchivesWhenNumbering()
+{
+	PluginStateTestDirectory directory(QDir::current().filePath(QStringLiteral("log-collisions-XXXXXX")));
+	QVERIFY(directory.isValid());
+
+	WorldRuntime runtime;
+	runtime.setStartupDirectory(directory.path());
+	runtime.setWorldAttribute(QStringLiteral("log_rotate_mb"), QStringLiteral("1"));
+	runtime.setWorldAttribute(QStringLiteral("log_rotate_gzip"), QStringLiteral("1"));
+	const QString logName = QStringLiteral("logs/session.2026-11-27.log");
+	const QDir    root(directory.path());
+	const auto    checkArchive = [&root](const QString &name, const QByteArray &expected)
+	{
+		const QByteArray path    = QFile::encodeName(root.filePath(name));
+		gzFile           archive = gzopen(path.constData(), "rb");
+		QVERIFY(archive);
+		QByteArray contents(expected.size() + 1, '\0');
+		const int  bytes = gzread(archive, contents.data(), static_cast<unsigned>(contents.size()));
+		QCOMPARE(gzclose(archive), Z_OK);
+		QCOMPARE(bytes, expected.size());
+		contents.resize(bytes);
+		QCOMPARE(contents, expected);
+	};
+	const auto recordSession = [&runtime, &logName](const QByteArray &contents)
+	{
+		QCOMPARE(runtime.openLog(logName, true), eOK);
+		QCOMPARE(runtime.writeLog(contents), eOK);
+		QCOMPARE(runtime.closeLog(), eOK);
+	};
+
+	recordSession("first");
+	QFile occupied(root.filePath(QStringLiteral("logs/session.2026-11-27-2.log")));
+	QVERIFY(occupied.open(QIODevice::WriteOnly));
+	QCOMPARE(occupied.write("plain"), 5);
+	occupied.close();
+
+	recordSession("second");
+	checkArchive(QStringLiteral("logs/session.2026-11-27.log.gz"), "first");
+	checkArchive(QStringLiteral("logs/session.2026-11-27-3.log.gz"), "second");
+
+	const QByteArray largeSession(1024 * 1024, 'x');
+	recordSession(largeSession);
+	checkArchive(QStringLiteral("logs/session.2026-11-27.log.gz"), "first");
+	checkArchive(QStringLiteral("logs/session.2026-11-27-4.log.gz"), largeSession);
+	checkArchive(QStringLiteral("logs/session.2026-11-27-5.log.gz"), {});
+
+	runtime.setWorldAttribute(QStringLiteral("log_rotate_mb"), QStringLiteral("0"));
+	recordSession("replacement");
+	checkArchive(QStringLiteral("logs/session.2026-11-27.log.gz"), "replacement");
+#ifdef Q_OS_UNIX
+	QCOMPARE(QFile::permissions(root.filePath(QStringLiteral("logs/session.2026-11-27-3.log.gz"))),
+	         QFile::permissions(root.filePath(QStringLiteral("logs/session.2026-11-27.log.gz"))));
+#endif
+
+	QFile bulkInput(root.filePath(logName));
+	QVERIFY(bulkInput.open(QIODevice::WriteOnly));
+	QCOMPARE(bulkInput.write("bulk"), 4);
+	bulkInput.close();
+	QString       error;
+	const quint64 bulkJob = QMudBulkLogCompression::begin();
+	QVERIFY2(qmudGzipFileInPlace(bulkInput.fileName(), QMudLogArchiveCollision::Number, &error, {}, bulkJob),
+	         qPrintable(error));
+	checkArchive(QStringLiteral("logs/session.2026-11-27.log.gz"), "replacement");
+	checkArchive(QStringLiteral("logs/session.2026-11-27-6.log.gz"), "bulk");
+	QVERIFY(!bulkInput.exists());
+	QVERIFY(occupied.open(QIODevice::ReadOnly));
+	QCOMPARE(occupied.readAll(), QByteArray("plain"));
+}
+
+void tst_LuaCallbackEngine::worldLogOpenAndRotationCancelBulkCompression()
+{
+	PluginStateTestDirectory directory(QDir::current().filePath(QStringLiteral("log-cancellation-XXXXXX")));
+	QVERIFY(directory.isValid());
+	WorldRuntime runtime;
+	runtime.setStartupDirectory(directory.path());
+	runtime.setWorldAttribute(QStringLiteral("log_rotate_mb"), QStringLiteral("1"));
+	runtime.setWorldAttribute(QStringLiteral("log_rotate_gzip"), QStringLiteral("0"));
+
+	const quint64 beforeOpen = QMudBulkLogCompression::begin();
+	QCOMPARE(runtime.openLog(QStringLiteral("logs/session.log"), true), eOK);
+	QVERIFY(!QMudBulkLogCompression::isCurrent(beforeOpen));
+
+	const quint64    beforeRotation = QMudBulkLogCompression::begin();
+	const QString    previousLog    = runtime.logFileName();
+	const QByteArray contents(1024 * 1024, 'x');
+	QCOMPARE(runtime.writeLog(contents), eOK);
+	QVERIFY(runtime.logFileName().endsWith(QStringLiteral("/session-2.log")));
+	QVERIFY(!QMudBulkLogCompression::isCurrent(beforeRotation));
+
+	QString error;
+	QVERIFY(!qmudGzipFileInPlace(previousLog, QMudLogArchiveCollision::Number, &error, {}, beforeRotation));
+	QVERIFY(error.isEmpty());
+	QVERIFY(!QFileInfo::exists(previousLog + QStringLiteral(".gz")));
+	QFile source(previousLog);
+	QVERIFY(source.open(QIODevice::ReadOnly));
+	QCOMPARE(source.readAll(), contents);
+	QCOMPARE(runtime.closeLog(), eOK);
 }
 
 void tst_LuaCallbackEngine::causalSnapshotRebasesRuntimeCounterMutations()

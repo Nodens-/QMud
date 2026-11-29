@@ -5341,6 +5341,500 @@ end
 			QCOMPARE(textInterface->cursorPosition(), 0);
 		}
 
+		/** @brief Verifies line and word review of live and retained output from the command input. */
+		void outputKeyboardReviewReadsPartialAndRetainedLines()
+		{
+			resetTestState();
+			const QTemporaryDir startupDirectory(QDir(QCoreApplication::applicationDirPath())
+			                                         .filePath(QStringLiteral("keyboard-review-XXXXXX")));
+			QVERIFY(startupDirectory.isValid());
+			qmudInstallWorldOutputAccessibility();
+			QVector<QMudNativePluginRegistry::TestSpeechEvent> speechEvents;
+			const ScopedTestStateReset                         resetState;
+			runtimeForTest()->setStartupDirectory(startupDirectory.path());
+			setFakeMushReaderLiveSpeechOwner(true);
+			QMudNativePluginRegistry::setTestSpeechSink(
+			    [&speechEvents](const QMudNativePluginRegistry::TestSpeechEvent &event)
+			    { speechEvents.push_back(event); });
+			setTestWorldAttribute(QStringLiteral("max_output_lines"), QStringLiteral("2"));
+
+			WorldView             view;
+			WorldCommandProcessor processor;
+			setTestRuntime(view, runtimeForTest());
+			view.setAllTypingToCommandWindow(false);
+			processor.setView(&view);
+			processor.setRuntime(runtimeForTest());
+			runtimeForTest()->setCommandProcessor(&processor);
+			const auto resetProcessor = qScopeGuard(
+			    [&processor]
+			    {
+				    runtimeForTest()->setCommandProcessor(nullptr);
+				    processor.setRuntime(nullptr);
+			    });
+			connect(runtimeForTest(), &WorldRuntime::incomingStyledLineReceived, &processor,
+			        &WorldCommandProcessor::onIncomingStyledLineReceived);
+			connect(runtimeForTest(), &WorldRuntime::incomingStyledLinePartialReceived, &processor,
+			        &WorldCommandProcessor::onIncomingStyledLinePartialReceived);
+			view.resize(640, 240);
+			view.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+			QPlainTextEdit *const input = view.inputEditor();
+			QVERIFY(input);
+			input->setFocus();
+			input->setPlainText(QStringLiteral("unsent command"));
+			QTextCursor inputCursor = input->textCursor();
+			inputCursor.setPosition(3);
+			input->setTextCursor(inputCursor);
+			QTRY_VERIFY(input->hasFocus());
+
+			const ScopedAccessibleUpdateCapture capture;
+			runtimeForTest()->receiveRawData(QByteArrayLiteral("older line\r\ncurrent prompt"));
+			QTRY_COMPARE(view.accessibleOutputCharacterCount(view.nativeOutputRenderLines()), 25);
+			QCoreApplication::processEvents();
+			speechEvents.clear();
+
+			constexpr auto modifiers = Qt::ControlModifier | Qt::MetaModifier | Qt::ShiftModifier;
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QCOMPARE(speechEvents.size(), 1);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("current prompt"));
+			QVERIFY(speechEvents.constLast().interrupt);
+			QCOMPARE(view.accessibleOutputCursorPosition(), 11);
+			QVERIFY(!g_accessibleTextCursorRecords.isEmpty());
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, 11);
+			QTest::keyClick(input, Qt::Key_End, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("prompt"));
+			QCOMPARE(view.accessibleOutputCursorPosition(), 25);
+			QTest::keyClick(input, Qt::Key_Left, modifiers);
+			QCOMPARE(view.accessibleOutputCursorPosition(), 19);
+			QTest::keyClick(input, Qt::Key_Left, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("current"));
+			QCOMPARE(view.accessibleOutputCursorPosition(), 11);
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("older line"));
+			QTest::keyClick(input, Qt::Key_Right, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("line"));
+			QCOMPARE(view.accessibleOutputCursorPosition(), 6);
+			QTest::keyClick(input, Qt::Key_Home, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("older line"));
+			QVERIFY(speechEvents.constLast().interrupt);
+			QCOMPARE(view.accessibleOutputCursorPosition(), 0);
+
+			QTest::keyClick(input, Qt::Key_Down, modifiers);
+			QTest::keyClick(input, Qt::Key_Right, modifiers);
+			QCOMPARE(view.accessibleOutputCursorPosition(), 19);
+			int        cursorWhileReserved = -1;
+			const auto reservation =
+			    connect(runtimeForTest(), &WorldRuntime::partialOutputPresentationReserved, &view,
+				        [&view, &cursorWhileReserved]
+				        { cursorWhileReserved = view.accessibleOutputCursorPosition(); });
+			const auto disconnectReservation =
+			    qScopeGuard([reservation] { QObject::disconnect(reservation); });
+			runtimeForTest()->receiveRawData(QByteArrayLiteral("\r\nnext line\r\n"));
+			QTRY_COMPARE(view.accessibleOutputText(view.nativeOutputRenderLines(), 0, 100),
+			             QStringLiteral("current prompt\nnext line"));
+			QCOMPARE(cursorWhileReserved, 19);
+			QCOMPARE(view.accessibleOutputCursorPosition(), 8);
+			QTest::keyClick(input, Qt::Key_Down, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("next line"));
+			QCOMPARE(view.accessibleOutputCursorPosition(), 15);
+			QTest::keyClick(input, Qt::Key_Space, modifiers);
+			QVERIFY(!view.m_outputKeyboardReview.has_value());
+			QCOMPARE(view.accessibleOutputCursorPosition(), 24);
+
+			runtimeForTest()->receiveRawData(QByteArrayLiteral("ending line\r\n\r\n"));
+			QTRY_COMPARE(view.accessibleOutputText(view.nativeOutputRenderLines(), 0, 100),
+			             QStringLiteral("ending line\n"));
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("Blank"));
+			QVERIFY(speechEvents.constLast().interrupt);
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("ending line"));
+			QTest::keyClick(input, Qt::Key_Down, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("Blank"));
+			QVERIFY(speechEvents.constLast().interrupt);
+			QCOMPARE(view.accessibleOutputCursorPosition(), 12);
+
+			QVERIFY(input->hasFocus());
+			QVERIFY(!view.isScrollbackSplitActive());
+			QVERIFY(!view.hasOutputSelection());
+			QCOMPARE(input->toPlainText(), QStringLiteral("unsent command"));
+			QCOMPARE(input->textCursor().position(), 3);
+
+			// A replacement moves the pending Find caret to the start of the line.
+			setTestWorldAttribute(QStringLiteral("carriage_return_clears_line"), QStringLiteral("1"));
+			runtimeForTest()->receiveRawData(QByteArrayLiteral("first target last"));
+			QTRY_COMPARE(view.outputLines().constLast(), QStringLiteral("first target last"));
+			view.selectOutputRange(sizeToInt(view.nativeOutputRenderLines().size()) - 1, 6, 12);
+			runtimeForTest()->receiveRawData(QByteArrayLiteral("\rfirst new target last"));
+			QTRY_COMPARE(view.outputLines().constLast(), QStringLiteral("first new target last"));
+			QCOMPARE(view.outputSelectionText(), QStringLiteral("target"));
+			QVERIFY(view.m_outputKeyboardReview && view.m_outputKeyboardReview->pendingFind);
+			QTest::keyClick(input, Qt::Key_Right, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("new"));
+
+			// Deleting the reviewed partial line ends keyboard review.
+			runtimeForTest()->deleteLines(1);
+			QTRY_COMPARE(view.outputLines().constLast(), QString());
+			QVERIFY(!view.m_outputKeyboardReview);
+			QCOMPARE(view.accessibleOutputCursorPosition(),
+			         view.accessibleOutputCharacterCount(view.nativeOutputRenderLines()));
+			runtimeForTest()->receiveRawData(QByteArrayLiteral("next completed line\r\n"));
+			QTRY_COMPARE(view.outputLines().constLast(), QStringLiteral("next completed line"));
+			QVERIFY(!view.m_outputKeyboardReview);
+		}
+
+		/** @brief Verifies conditional defaults and the normal shortcut override path. */
+		void outputKeyboardReviewUsesMushReaderDefaultsAndExplicitOverrides()
+		{
+			resetTestState();
+			const ScopedTestStateReset        resetState;
+			const ScopedAccessibleActiveState accessibilityInactive(false);
+			AppController                     app;
+			QMudNativePluginRegistry::setTestSpeechSink(
+			    [](const QMudNativePluginRegistry::TestSpeechEvent &) {});
+			WorldView view;
+			setTestRuntime(view, runtimeForTest());
+			appendRuntimeOutputText(view, QStringLiteral("visible line"), {}, false, true);
+			QPlainTextEdit *const input = view.inputEditor();
+			QVERIFY(input);
+
+			constexpr auto modifiers = Qt::ControlModifier | Qt::MetaModifier | Qt::ShiftModifier;
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QVERIFY(!view.m_outputKeyboardReview.has_value());
+			setFakeMushReaderLiveSpeechOwner(true);
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QVERIFY(view.m_outputKeyboardReview.has_value());
+			QTest::keyClick(input, Qt::Key_Space, modifiers);
+			QVERIFY(!view.m_outputKeyboardReview.has_value());
+
+			setFakeMushReaderLiveSpeechOwner(false);
+			app.setGlobalOptionString(QStringLiteral("Shortcut.OutputReviewPreviousLine"),
+			                          QStringLiteral("Ctrl+Alt+U"));
+			view.applyShortcutPreferences();
+			setFakeMushReaderLiveSpeechOwner(true);
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QVERIFY(!view.m_outputKeyboardReview.has_value());
+			setFakeMushReaderLiveSpeechOwner(false);
+			QTest::keyClick(input, Qt::Key_U, Qt::ControlModifier | Qt::AltModifier);
+			QVERIFY(view.m_outputKeyboardReview.has_value());
+		}
+
+		/** @brief Verifies Qt accessibility defaults and caret movement with either speech path muted. */
+		void outputKeyboardReviewUsesActiveQtAccessibilityDefaults()
+		{
+			resetTestState();
+			const ScopedTestStateReset resetState;
+			qmudInstallWorldOutputAccessibility();
+
+			WorldView view;
+			setTestRuntime(view, runtimeForTest());
+			view.resize(640, 240);
+			view.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&view));
+			appendRuntimeOutputText(view, QStringLiteral(" \t"), {}, false, true);
+			appendRuntimeOutputText(view, QStringLiteral("visible line"), {}, false, true);
+			QCoreApplication::processEvents();
+
+			QPlainTextEdit *const input = view.inputEditor();
+			QVERIFY(input);
+			QWidget *const canvas = findNativeOutputCanvas(view);
+			QVERIFY(canvas);
+			const ScopedAccessibleUpdateCapture capture;
+
+			constexpr auto modifiers = Qt::ControlModifier | Qt::MetaModifier | Qt::ShiftModifier;
+			const int      bufferEnd = view.accessibleOutputCursorPosition();
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QVERIFY(view.m_outputKeyboardReview.has_value());
+			const int visibleLineStart = view.accessibleOutputCursorPosition();
+			QCOMPARE(g_accessibleAnnouncementRecords.size(), 1);
+			QCOMPARE(g_accessibleAnnouncementRecords.constLast().object, canvas);
+			QCOMPARE(g_accessibleAnnouncementRecords.constLast().message, QStringLiteral("visible line"));
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QCOMPARE(g_accessibleAnnouncementRecords.size(), 2);
+			QCOMPARE(g_accessibleAnnouncementRecords.constLast().message, QStringLiteral("Blank"));
+
+			QVERIFY(
+			    QMudNativePluginRegistry::handleMushReaderCommand(runtimeForTest(), QStringLiteral("tts")));
+			QVERIFY(!runtimeForTest()->isQtAccessibilitySpeechEnabled());
+			g_accessibleTextCursorRecords.clear();
+			QTest::keyClick(input, Qt::Key_Down, modifiers);
+			QCOMPARE(view.accessibleOutputCursorPosition(), visibleLineStart);
+			QCOMPARE(g_accessibleTextCursorRecords.size(), 1);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, visibleLineStart);
+			QTest::keyClick(input, Qt::Key_Space, modifiers);
+			QVERIFY(!view.m_outputKeyboardReview.has_value());
+			QCOMPARE(view.accessibleOutputCursorPosition(), bufferEnd);
+			QCOMPARE(g_accessibleTextCursorRecords.size(), 2);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, bufferEnd);
+			QCOMPARE(g_accessibleAnnouncementRecords.size(), 2);
+
+			setTestQtAccessibilitySpeechEnabled(true);
+			setFakeMushReaderLiveSpeechOwner(true);
+			QMudNativePluginRegistry::setTestSpeechSink(
+			    [](const QMudNativePluginRegistry::TestSpeechEvent &) {});
+			QVERIFY(
+			    QMudNativePluginRegistry::handleMushReaderCommand(runtimeForTest(), QStringLiteral("tts")));
+			QVERIFY(!runtimeForTest()->isMushReaderSpeechEnabled());
+			g_accessibleTextCursorRecords.clear();
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QVERIFY(view.m_outputKeyboardReview.has_value());
+			QCOMPARE(g_accessibleTextCursorRecords.size(), 1);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, visibleLineStart);
+			QCOMPARE(g_accessibleAnnouncementRecords.size(), 2);
+		}
+
+		/** @brief Verifies that Buffer End and Return to Live control independent positions. */
+		void outputKeyboardReviewReturnToLivePreservesViewport()
+		{
+			resetTestState();
+			const ScopedTestStateReset resetState;
+			qmudInstallWorldOutputAccessibility();
+			setTestWorldAttribute(QStringLiteral("ctrl_z_goes_to_end_of_buffer"), QStringLiteral("1"));
+
+			WorldView view;
+			setTestRuntime(view, runtimeForTest());
+			view.resize(640, 240);
+			view.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&view));
+			for (int line = 0; line < 100; ++line)
+				appendRuntimeOutputText(view, QStringLiteral("line %1").arg(line), {}, false, true);
+			QCoreApplication::processEvents();
+			QCOMPARE(view.setOutputScroll(-1, true), 0);
+
+			QPlainTextEdit *const input = view.inputEditor();
+			QVERIFY(input);
+			QWidget *const canvas = findNativeOutputCanvas(view);
+			QVERIFY(canvas);
+			QAccessibleInterface *const accessible = QAccessible::queryAccessibleInterface(canvas);
+			QVERIFY(accessible);
+			QAccessibleTextInterface *const textInterface = accessible->textInterface();
+			QVERIFY(textInterface);
+			const ScopedAccessibleUpdateCapture capture;
+			constexpr auto modifiers = Qt::ControlModifier | Qt::MetaModifier | Qt::ShiftModifier;
+			QVERIFY(!view.isScrollbackSplitActive());
+			const int bufferEnd = view.accessibleOutputCursorPosition();
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			const int reviewPosition = view.accessibleOutputCursorPosition();
+			QVERIFY(reviewPosition < bufferEnd);
+			QTest::keyClick(input, Qt::Key_Z, Qt::ControlModifier);
+			QCOMPARE(view.accessibleOutputCursorPosition(), reviewPosition);
+
+			QCOMPARE(view.setOutputScroll(0, true), 0);
+			QVERIFY(view.isScrollbackSplitActive());
+			QCOMPARE(textInterface->cursorPosition(), 0);
+			const int           scrollPosition = view.outputScrollPosition();
+			QTextBrowser *const scrollback     = findSplitOutputBrowsers(view).first;
+			QVERIFY(scrollback);
+			g_accessibleTextCursorRecords.clear();
+			g_accessibleAnnouncementRecords.clear();
+			QTest::keyClick(scrollback->viewport(), Qt::Key_PageDown);
+			QVERIFY(view.outputScrollPosition() > scrollPosition);
+			const int pageCursor = textInterface->cursorPosition();
+			QVERIFY(pageCursor > 0 && pageCursor < reviewPosition);
+			QCOMPARE(g_accessibleTextCursorRecords.size(), 1);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().object, canvas);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, pageCursor);
+			QCOMPARE(g_accessibleAnnouncementRecords.size(), 1);
+			QCOMPARE(g_accessibleAnnouncementRecords.constLast().object, canvas);
+			QCOMPARE(g_accessibleAnnouncementRecords.constLast().message,
+			         textInterface->textAtOffset(pageCursor, QAccessible::LineBoundary, nullptr, nullptr));
+
+			QTest::keyClick(input, Qt::Key_Z, Qt::ControlModifier);
+			QVERIFY(!view.isScrollbackSplitActive());
+			QCOMPARE(view.accessibleOutputCursorPosition(), reviewPosition);
+			g_accessibleTextCursorRecords.clear();
+			g_accessibleAnnouncementRecords.clear();
+			textInterface->scrollToSubstring(0, 6);
+			QCOMPARE(view.outputScrollPosition(), scrollPosition);
+			QCOMPARE(textInterface->cursorPosition(), 0);
+			QCOMPARE(g_accessibleTextCursorRecords.size(), 1);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, 0);
+			QCOMPARE(g_accessibleAnnouncementRecords.size(), 1);
+			QCOMPARE(g_accessibleAnnouncementRecords.constLast().message, QStringLiteral("line 0"));
+
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QCOMPARE(textInterface->textAtOffset(textInterface->cursorPosition(), QAccessible::LineBoundary,
+			                                     nullptr, nullptr),
+			         QStringLiteral("line 98"));
+			g_accessibleTextCursorRecords.clear();
+			g_accessibleAnnouncementRecords.clear();
+			QTest::keyClick(input, Qt::Key_Space, modifiers);
+			QVERIFY(view.isScrollbackSplitActive());
+			QCOMPARE(view.outputScrollPosition(), scrollPosition);
+			QCOMPARE(view.accessibleOutputCursorPosition(), bufferEnd);
+			QCOMPARE(g_accessibleTextCursorRecords.size(), 1);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, bufferEnd);
+			QVERIFY(g_accessibleAnnouncementRecords.isEmpty());
+
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QCOMPARE(view.accessibleOutputCursorPosition(), reviewPosition);
+			QTest::keyClick(input, Qt::Key_Z, Qt::ControlModifier);
+			QVERIFY(!view.isScrollbackSplitActive());
+			QVERIFY(view.outputScrollPosition() > scrollPosition);
+			QCOMPARE(view.accessibleOutputCursorPosition(), reviewPosition);
+
+			g_accessibleTextCursorRecords.clear();
+			textInterface->setCursorPosition(0);
+			QCOMPARE(textInterface->cursorPosition(), 0);
+			QCOMPARE(g_accessibleTextCursorRecords.size(), 1);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().object, canvas);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, 0);
+			QVERIFY(view.m_outputKeyboardReview);
+			QCOMPARE(view.m_outputKeyboardReview->position.line, 99);
+			g_accessibleTextCursorRecords.clear();
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QVERIFY(view.m_outputKeyboardReview);
+			QCOMPARE(view.m_outputKeyboardReview->position.line, 98);
+			const int resumedReview = textInterface->cursorPosition();
+			QCOMPARE(g_accessibleTextCursorRecords.size(), 1);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().object, canvas);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, resumedReview);
+
+			QTest::keyClick(input, Qt::Key_Z, Qt::ControlModifier);
+			textInterface->setCursorPosition(bufferEnd);
+			QVERIFY(!view.isScrollbackSplitActive());
+			QCOMPARE(textInterface->cursorPosition(), bufferEnd);
+			g_accessibleTextCursorRecords.clear();
+			appendRuntimeOutputText(view, QStringLiteral("new live line"), {}, false, true);
+			QTRY_COMPARE(g_accessibleTextCursorRecords.size(), 1);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().object, canvas);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, resumedReview);
+			QCOMPARE(textInterface->cursorPosition(), resumedReview);
+
+			textInterface->setCursorPosition(0);
+			QTest::keyClick(input, Qt::Key_Space, modifiers);
+			QVERIFY(!view.m_outputKeyboardReview);
+			QCOMPARE(textInterface->cursorPosition(), 0);
+		}
+
+		/** @brief Verifies that extending an open output line leaves existing review fragments valid. */
+		void outputKeyboardReviewAppendKeepsExistingFragment()
+		{
+			resetTestState();
+			const ScopedTestStateReset resetState;
+			WorldRuntime *const        runtime = runtimeForTest();
+			WorldView                  view;
+			setTestRuntime(view, runtime);
+			bool      appending = false;
+			bool      sawAppend = false;
+			WorldView observer;
+			observer.setRuntimeObserver(runtime);
+			runtime->addLine(QStringLiteral("first "), WorldRuntime::LineOutput, false);
+			runtime->addLine(QStringLiteral("second"), WorldRuntime::LineOutput, false);
+			view.moveOutputKeyboardReview(WorldView::OutputReviewAction::PreviousWord);
+			QVERIFY(view.m_outputKeyboardReview);
+			QCOMPARE(view.m_outputKeyboardReview->position.column, 6);
+			const qint64 source = view.m_outputKeyboardReview->source.lineNumber;
+			connect(runtime, &WorldRuntime::outputRenderDeltaCommitted, &observer,
+			        [&]
+			        {
+				        if (!appending)
+					        return;
+				        sawAppend = true;
+				        QVERIFY(view.m_outputKeyboardReview);
+				        QVERIFY(!view.m_outputKeyboardReview->needsSourceResolution);
+			        });
+			appending = true;
+			runtime->addLine(QStringLiteral(" third"), WorldRuntime::LineOutput, true);
+			QCOMPARE(view.nativeOutputRenderLines().last().text, QStringLiteral("first second third"));
+			QVERIFY(sawAppend);
+			QVERIFY(view.m_outputKeyboardReview);
+			QCOMPARE(view.m_outputKeyboardReview->position.column, 6);
+			QCOMPARE(view.m_outputKeyboardReview->source.lineNumber, source);
+		}
+
+		/** @brief Keeps the review caret on its row when the timestamp prefix is removed. */
+		void outputKeyboardReviewKeepsLineWhenTimestampIsRemoved()
+		{
+			resetTestState();
+			const ScopedTestStateReset resetState;
+			WorldRuntime *const        runtime         = runtimeForTest();
+			const QString              timestampOption = QStringLiteral("timestamp_output");
+			runtime->setWorldAttribute(timestampOption, QStringLiteral("[stamp] "));
+			WorldView view;
+			setTestRuntime(view, runtime);
+			runtime->addLine(QStringLiteral("older line"), WorldRuntime::LineOutput, true);
+			runtime->addLine(QStringLiteral("newest line"), WorldRuntime::LineOutput, true);
+			view.moveOutputKeyboardReview(WorldView::OutputReviewAction::PreviousLine);
+			view.moveOutputKeyboardReview(WorldView::OutputReviewAction::PreviousLine);
+			QVERIFY(view.m_outputKeyboardReview);
+			QCOMPARE(view.m_outputKeyboardReview->source.kind,
+			         WorldView::NativeOutputSourceFragmentKind::RuntimeLinePrefix);
+
+			runtime->setWorldAttribute(timestampOption, {});
+			view.applyRuntimeSettings();
+			const auto &lines = view.nativeOutputRenderLines();
+			QCOMPARE(lines.first().text, QStringLiteral("older line"));
+			const auto position = view.outputKeyboardReviewPosition(lines);
+			QCOMPARE(position.line, 0);
+			QCOMPARE(position.column, 0);
+		}
+
+		/** @brief Verifies source recovery during a rebuild and review reset after deletion. */
+		void outputKeyboardReviewTracksRebuiltAndDeletedSource()
+		{
+			resetTestState();
+			const ScopedTestStateReset resetState;
+			qmudInstallWorldOutputAccessibility();
+			WorldRuntime *const runtime = runtimeForTest();
+			WorldView           view;
+			setTestRuntime(view, runtime);
+			view.resize(640, 240);
+			view.show();
+			QVERIFY(QTest::qWaitForWindowExposed(&view));
+			runtime->beginOutputViewMutationBatch();
+			for (int line = 0; line < 1024; ++line)
+				runtime->addLine(QStringLiteral("history line %1").arg(line), WorldRuntime::LineOutput, true);
+			runtime->addLine(QStringLiteral("retained line"), WorldRuntime::LineOutput, true);
+			runtime->addLine(QStringLiteral("last target"), WorldRuntime::LineOutput, true);
+			runtime->endOutputViewMutationBatch();
+
+			QPlainTextEdit *const input = view.inputEditor();
+			QVERIFY(input);
+			const ScopedAccessibleUpdateCapture capture;
+			constexpr auto modifiers = Qt::ControlModifier | Qt::MetaModifier | Qt::ShiftModifier;
+			QTest::keyClick(input, Qt::Key_Left, modifiers);
+			QVERIFY(view.m_outputKeyboardReview);
+			QCOMPARE(view.m_outputKeyboardReview->position.column, 5);
+			const qint64 targetSource = view.m_outputKeyboardReview->source.lineNumber;
+			const int    originalRow  = view.m_outputKeyboardReview->position.line;
+
+			const qint64 firstSource = runtime->lines().first().lineNumber;
+			runtime->beginOutputViewMutationBatch();
+			const bool inserted = runtime->writeLuaCallbackOutputAtLineAnchor(
+			    firstSource, 1, 1, false, QStringLiteral("inserted earlier"), WorldRuntime::LineNote, {},
+			    true, 2);
+			view.m_nativeRenderModel->m_nativeRenderLineCacheValid = false;
+			runtime->endOutputViewMutationBatch();
+			QVERIFY(inserted);
+			const auto &lines = view.nativeOutputRenderLines();
+			QCOMPARE(lines.at(originalRow + 1).text, QStringLiteral("last target"));
+			const auto rebuilt = view.outputKeyboardReviewPosition(lines);
+			QCOMPARE(rebuilt.line, originalRow + 1);
+			QCOMPARE(rebuilt.column, 5);
+			QCOMPARE(view.m_outputKeyboardReview->source.lineNumber, targetSource);
+
+			runtime->deleteLines(1);
+			const auto &remaining = view.nativeOutputRenderLines();
+			QCOMPARE(remaining.last().text, QStringLiteral("retained line"));
+			QVERIFY(!view.m_outputKeyboardReview);
+
+			runtime->addLine(QStringLiteral("next line"), WorldRuntime::LineOutput, true);
+			QCOMPARE(view.nativeOutputRenderLines().last().text, QStringLiteral("next line"));
+			QVERIFY(!view.m_outputKeyboardReview);
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QVERIFY(view.m_outputKeyboardReview);
+			QCOMPARE(view.m_outputKeyboardReview->source.lineNumber, runtime->lines().last().lineNumber);
+
+			runtime->beginOutputViewMutationBatch();
+			runtime->deleteLines(2);
+			runtime->addLine(QStringLiteral("batched successor"), WorldRuntime::LineOutput, true);
+			runtime->endOutputViewMutationBatch();
+			QCOMPARE(view.nativeOutputRenderLines().last().text, QStringLiteral("batched successor"));
+			QVERIFY(!view.m_outputKeyboardReview);
+		}
+
 		void worldOutputAccessibleScrollToSubstringTailReviewClearsOnLiveAppend()
 		{
 			resetTestState();
@@ -5928,10 +6422,14 @@ end
 		void worldOutputAccessiblePageUpUsesMushReaderSpeechWhenItOwnsOutput()
 		{
 			resetTestState();
+			const QTemporaryDir startupDirectory(QDir(QCoreApplication::applicationDirPath())
+			                                         .filePath(QStringLiteral("keyboard-review-XXXXXX")));
+			QVERIFY(startupDirectory.isValid());
 			qmudInstallWorldOutputAccessibility();
-			setFakeMushReaderLiveSpeechOwner(true);
 			QVector<QMudNativePluginRegistry::TestSpeechEvent> speechEvents;
 			const ScopedTestStateReset                         resetState;
+			runtimeForTest()->setStartupDirectory(startupDirectory.path());
+			setFakeMushReaderLiveSpeechOwner(true);
 			QMudNativePluginRegistry::setTestSpeechSink(
 			    [&speechEvents](const QMudNativePluginRegistry::TestSpeechEvent &event)
 			    { speechEvents.push_back(event); });
@@ -5979,6 +6477,29 @@ end
 			const int     reviewEnd  = nextBreak < 0 ? sizeToInt(outputText.size()) : nextBreak;
 			const QString reviewLine = outputText.mid(reviewCursor, reviewEnd - reviewCursor);
 			QCOMPARE(speechEvents.constLast().text, reviewLine);
+
+			QPlainTextEdit *const input = view.inputEditor();
+			QVERIFY(input);
+			constexpr auto modifiers = Qt::ControlModifier | Qt::MetaModifier | Qt::ShiftModifier;
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("mushreader-review-line-219"));
+			speechEvents.clear();
+			g_accessibleTextCursorRecords.clear();
+			QTest::keyClick(viewport, Qt::Key_PageUp);
+			QCOMPARE(speechEvents.size(), 1);
+			QVERIFY(speechEvents.constLast().interrupt);
+			const int scrollbackCursor = textInterface->cursorPosition();
+			QCOMPARE(
+			    speechEvents.constLast().text,
+			    textInterface->textAtOffset(scrollbackCursor, QAccessible::LineBoundary, nullptr, nullptr));
+			QCOMPARE(g_accessibleTextCursorRecords.size(), 1);
+			QCOMPARE(g_accessibleTextCursorRecords.constLast().position, scrollbackCursor);
+			QVERIFY(g_accessibleAnnouncementRecords.isEmpty());
+
+			speechEvents.clear();
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QCOMPARE(speechEvents.size(), 1);
+			QCOMPARE(speechEvents.constLast().text, QStringLiteral("mushreader-review-line-218"));
 		}
 
 		void worldOutputAccessiblePageUpDoesNotNotifyWhenMushReaderSpeechDisabled()
@@ -15113,12 +15634,37 @@ end
 			resetTestState();
 		}
 
-		void outputFindDoesNotSpeakWhenQtAccessibilitySpeechDisabled()
+		/** @brief Exercises both muted output speech backends. */
+		void outputFindSeedsKeyboardReviewWithMutedSpeech_data()
 		{
+			QTest::addColumn<bool>("mushReader");
+			QTest::addColumn<bool>("zeroWidth");
+			QTest::newRow("qt-accessibility") << false << false;
+			QTest::newRow("mushreader") << true << false;
+			QTest::newRow("zero-width-match") << false << true;
+		}
+
+		/** @brief Verifies that a muted Find seeds keyboard review without speaking the match. */
+		void outputFindSeedsKeyboardReviewWithMutedSpeech()
+		{
+			QFETCH(bool, mushReader);
+			QFETCH(bool, zeroWidth);
 			resetTestState();
 			qmudInstallWorldOutputAccessibility();
-			const ScopedTestStateReset resetState;
-			setTestQtAccessibilitySpeechEnabled(false);
+			QVector<QMudNativePluginRegistry::TestSpeechEvent> speechEvents;
+			const ScopedTestStateReset                         resetState;
+			QMudNativePluginRegistry::setTestSpeechSink(
+			    [&speechEvents](const QMudNativePluginRegistry::TestSpeechEvent &event)
+			    { speechEvents.push_back(event); });
+			if (mushReader)
+			{
+				setFakeMushReaderLiveSpeechOwner(true);
+				QVERIFY(QMudNativePluginRegistry::handleMushReaderCommand(runtimeForTest(),
+				                                                          QStringLiteral("tts")));
+				QVERIFY(!runtimeForTest()->isMushReaderSpeechEnabled());
+			}
+			else
+				setTestQtAccessibilitySpeechEnabled(false);
 
 			WorldView view;
 			view.resize(720, 360);
@@ -15148,19 +15694,23 @@ end
 			scheduleDialogInteraction(
 			    [](const QDialog *dialog)
 			    { return dialog->windowTitle() == QStringLiteral("Find in output buffer..."); },
-			    [targetText](const QDialog *dialog)
+			    [targetText, zeroWidth](const QDialog *dialog)
 			    {
+				    if (auto *regexp = findCheckBoxByText(*dialog, QStringLiteral("Regular expression")))
+					    regexp->setChecked(zeroWidth);
 				    if (auto *combo = dialog->findChild<QComboBox *>())
-					    combo->setCurrentText(targetText);
+					    combo->setCurrentText(zeroWidth ? QStringLiteral("(?=%1)").arg(targetText)
+						                                : targetText);
 				    if (QPushButton *findButton = findButtonByText(*dialog, QStringLiteral("Find")))
 					    QMetaObject::invokeMethod(findButton, "click", Qt::QueuedConnection);
 			    });
 
+			speechEvents.clear();
 			ScopedAccessibleUpdateCapture capture;
 			QVERIFY(view.doOutputFind(false));
 			QCoreApplication::processEvents();
 
-			QCOMPARE(view.outputSelectionText(), targetText);
+			QCOMPARE(view.outputSelectionText(), zeroWidth ? QString() : targetText);
 			int canvasCursorEventCount = 0;
 			for (const AccessibleTextCursorRecord &record : g_accessibleTextCursorRecords)
 			{
@@ -15196,6 +15746,18 @@ end
 					++canvasAnnouncementEventCount;
 			}
 			QCOMPARE(canvasAnnouncementEventCount, 0);
+
+			QPlainTextEdit *const input = view.inputEditor();
+			QVERIFY(input);
+			QVERIFY(view.m_outputKeyboardReview && view.m_outputKeyboardReview->pendingFind);
+			const auto    &lines              = view.nativeOutputRenderLines();
+			const int      previousLineOffset = view.accessibleOutputOffsetForLine(lines, 29);
+			constexpr auto modifiers          = Qt::ControlModifier | Qt::MetaModifier | Qt::ShiftModifier;
+			QTest::keyClick(input, Qt::Key_Up, modifiers);
+			QCOMPARE(textInterface->cursorPosition(), previousLineOffset);
+			QVERIFY(view.m_outputKeyboardReview && !view.m_outputKeyboardReview->pendingFind);
+			QVERIFY(g_accessibleAnnouncementRecords.isEmpty());
+			QVERIFY(speechEvents.isEmpty());
 		}
 
 		void outputFindUsesMushReaderSpeechForSelectedResultWhenItOwnsOutput()

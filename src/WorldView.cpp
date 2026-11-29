@@ -71,6 +71,7 @@
 #include <QSplitterHandle>
 // ReSharper disable once CppUnusedIncludeDirective
 #include <QStringList>
+#include <QStringView>
 // ReSharper disable once CppUnusedIncludeDirective
 #include <QStyle>
 #include <QStyleHints>
@@ -1358,6 +1359,8 @@ class WrapTextBrowser : public QAbstractScrollArea
 				return;
 			if (m_view && m_view->handleCommandHistoryShortcut(event))
 				return;
+			if (m_view && m_view->handleOutputReviewShortcut(event))
+				return;
 			if (m_view && m_view->handleOutputNavigationShortcut(event))
 			{
 				m_view->noteUserScrollAction();
@@ -2493,6 +2496,7 @@ void WorldView::setCommandInteractionEnabled(const bool enabled)
 		resetMiniWindowPresentationUpdateState();
 	if (!enabled)
 	{
+		m_outputKeyboardReview.reset();
 		setScrollbackSplitActive(false);
 		cancelPendingHyperlinkActivation();
 		if (const bool endedDragCapture = clearMiniWindowMouseCaptureState(); endedDragCapture)
@@ -4267,6 +4271,7 @@ void WorldView::resetAccessibleOutputStateForRenderModelChange() const
 	m_accessibleOutputReviewTargetKind               = AccessibleOutputReviewTargetKind::None;
 	m_accessibleOutputReviewLastNotifiedCursorOffset = -1;
 	m_accessibleOutputReviewLastNotifiedScrollValue  = -1;
+	m_outputKeyboardReview.reset();
 }
 
 void WorldView::ensureAccessibleOutputLineIndex(const NativeOutputRenderLines &lines) const
@@ -4568,6 +4573,19 @@ bool WorldView::accessibleOutputCursorEventsEnabled(const AccessibleOutputReview
 int WorldView::accessibleOutputCursorPosition() const
 {
 	const NativeOutputRenderLines &lines = nativeOutputRenderLines();
+	if (m_outputKeyboardReview && !m_outputKeyboardReview->pendingFind &&
+	    (m_accessibleOutputReviewTargetKind == AccessibleOutputReviewTargetKind::Transient ||
+	     m_accessibleOutputReviewTargetKind == AccessibleOutputReviewTargetKind::SplitTopPane) &&
+	    m_accessibleOutputReviewLastNotifiedCursorOffset >= 0 && accessibleOutputCursorEventsEnabled())
+	{
+		return qBound(0, m_accessibleOutputReviewLastNotifiedCursorOffset,
+		              accessibleOutputCharacterCount(lines));
+	}
+	if (m_outputKeyboardReview && !m_outputKeyboardReview->pendingFind)
+	{
+		if (const NativeOutputPosition review = outputKeyboardReviewPosition(lines); review.line >= 0)
+			return saturatedAccessibleAdd(accessibleOutputOffsetForLine(lines, review.line), review.column);
+	}
 	if (!accessibleOutputCursorEventsEnabled())
 		return accessibleOutputCharacterCount(lines);
 	if (m_accessibleOutputReviewActive && !lines.isEmpty())
@@ -4591,6 +4609,217 @@ int WorldView::accessibleOutputCursorPosition() const
 	if (!m_accessibleOutputReviewActive || !m_scrollbackSplitActive)
 		return accessibleOutputCharacterCount(lines);
 	return accessibleOutputReviewCursorPositionForTopPane();
+}
+
+const WorldView *WorldView::outputKeyboardReviewOwnerForRenderUpdate() const
+{
+	if (m_outputProjectionActive)
+		return nullptr;
+	if (m_outputKeyboardReview)
+		return this;
+	const WorldView *const primary = m_runtimeObserver && m_runtime ? m_runtime->view() : nullptr;
+	if (primary && primary->m_nativeRenderModel == m_nativeRenderModel && primary->m_outputKeyboardReview)
+		return primary;
+	return nullptr;
+}
+
+WorldView::NativeOutputSourceAnchor
+WorldView::captureOutputKeyboardReviewSource(const NativeOutputRenderLines &lines,
+                                             const NativeOutputPosition    &position) const
+{
+	NativeOutputSourceAnchor source =
+	    captureNativeOutputSourceAnchor(lines, position, false, NativeOutputSourceAnchorGravity::Left);
+	if (source.kind != NativeOutputSourceFragmentKind::PartialOutput)
+		return source;
+	if (m_nativeRenderModel->m_nativeHasPartialOutput &&
+	    m_nativeRenderModel->m_nativePartialOutputRevision == source.partialRevision)
+	{
+		source.lineNumber = m_nativeRenderModel->m_nativePartialReservedLineNumber;
+	}
+	if (source.lineNumber == 0 && m_outputKeyboardReview &&
+	    m_outputKeyboardReview->source.kind == NativeOutputSourceFragmentKind::PartialOutput &&
+	    m_outputKeyboardReview->source.partialRevision == source.partialRevision)
+	{
+		source.lineNumber = m_outputKeyboardReview->source.lineNumber;
+	}
+	return source;
+}
+
+WorldView::OutputKeyboardReviewSourceLocation
+WorldView::outputKeyboardReviewSourceLocation(const int                                        row,
+                                              const WorldOutputRenderModel::RuntimeSourceSpan &span) const
+{
+	if (m_outputKeyboardReview->source.kind == NativeOutputSourceFragmentKind::RuntimeLinePrefix)
+		return {row, span.prefixStart, span.prefixLength};
+	return {row, span.textStart, span.textLength};
+}
+
+void WorldView::rebaseOutputKeyboardReviewSource(const NativeOutputRenderLines            &lines,
+                                                 const OutputKeyboardReviewSourceLocation &location) const
+{
+	OutputKeyboardReview &review = *m_outputKeyboardReview;
+	const auto text = QStringView(lines.at(location.row).text).mid(location.start, location.length);
+	if (text.startsWith(review.source.fragmentSnapshot))
+	{
+		review.position = {location.row, location.start + review.source.fragmentOffset};
+		if (text != review.source.fragmentSnapshot)
+			review.source.fragmentSnapshot = text.toString();
+	}
+	else
+	{
+		review.position = {location.row, 0};
+		review.source   = captureOutputKeyboardReviewSource(lines, review.position);
+	}
+	review.needsSourceResolution = false;
+}
+
+void WorldView::transformOutputKeyboardReview(const NativeRenderCacheDelta &delta) const
+{
+	if (!m_outputKeyboardReview)
+		return;
+	OutputKeyboardReview &review        = *m_outputKeyboardReview;
+	const auto            rebuiltSource = std::exchange(review.rebuiltSource, {});
+	if (rebuiltSource.row >= 0 && rebuiltSource.row < delta.newLineCount)
+	{
+		if (review.source.kind == NativeOutputSourceFragmentKind::PartialOutput)
+		{
+			review.source.kind            = NativeOutputSourceFragmentKind::RuntimeLine;
+			review.source.partialRevision = 0;
+		}
+		rebaseOutputKeyboardReviewSource(m_nativeRenderModel->m_nativeRenderLineCache, rebuiltSource);
+		return;
+	}
+	if (review.source.kind == NativeOutputSourceFragmentKind::PartialOutput)
+	{
+		review.needsSourceResolution |= delta.kind == NativeRenderCacheDeltaKind::TailRemove;
+		return;
+	}
+	const bool trackTailMutation =
+	    !delta.tailRuntimeSourcesUnchanged && delta.kind != NativeRenderCacheDeltaKind::RuntimeRangeRestitch;
+	const NativeOutputEndpointDeltaTransform transformed =
+	    transformNativeOutputEndpointForDelta(review.position, delta, trackTailMutation);
+	review.needsSourceResolution |= transformed.sourceResolutionRequired;
+}
+
+WorldView::NativeOutputPosition
+WorldView::outputKeyboardReviewPosition(const NativeOutputRenderLines &lines) const
+{
+	if (!m_outputKeyboardReview || m_outputProjectionActive)
+		return {};
+
+	OutputKeyboardReview &review   = *m_outputKeyboardReview;
+	const int             lastLine = sizeToInt(lines.size()) - 1;
+	if (review.needsSourceResolution)
+	{
+		if (review.source.kind != NativeOutputSourceFragmentKind::PartialOutput || lastLine < 0 ||
+		    !m_nativeRenderModel->m_nativePartialRenderLineApplied ||
+		    review.source.partialRevision != m_nativeRenderModel->m_nativePartialRenderLineSourceRevision)
+		{
+			m_outputKeyboardReview.reset();
+			return {};
+		}
+		const int length = sizeToInt(m_nativeRenderModel->m_nativePartialRenderLineText.size());
+		rebaseOutputKeyboardReviewSource(lines,
+		                                 {lastLine, sizeToInt(lines.last().text.size()) - length, length});
+	}
+	return review.position;
+}
+
+void WorldView::moveOutputKeyboardReview(const OutputReviewAction action) const
+{
+	if (action == OutputReviewAction::Live)
+	{
+		if (m_outputKeyboardReview)
+		{
+			const int cursorBefore = !m_outputKeyboardReview->pendingFind && QAccessible::isActive()
+			                             ? accessibleOutputCursorPosition()
+			                             : -1;
+			m_outputKeyboardReview.reset();
+			if (cursorBefore >= 0)
+			{
+				const int cursorAfter = accessibleOutputCursorPosition();
+				if (cursorBefore != cursorAfter)
+					notifyAccessibleOutputCaretMoved(cursorAfter);
+			}
+		}
+		return;
+	}
+
+	const NativeOutputRenderLines &lines = nativeOutputRenderLines();
+	if (lines.isEmpty() || m_outputProjectionActive)
+		return;
+	const int            lastLine   = sizeToInt(lines.size()) - 1;
+	NativeOutputPosition position   = outputKeyboardReviewPosition(lines);
+	const bool           continuing = position.line >= 0;
+	if (!continuing)
+		position = {lastLine, sizeToInt(lines.at(lastLine).text.size())};
+
+	using QMudAccessibleTextUtils::TextBoundaryQuery;
+	using QMudAccessibleTextUtils::TextBoundaryResult;
+	using QMudAccessibleTextUtils::wordBoundaryInLine;
+	QString announcement;
+	switch (action)
+	{
+	case OutputReviewAction::PreviousLine:
+	case OutputReviewAction::NextLine:
+		if (continuing)
+			position.line =
+			    qBound(0, position.line + (action == OutputReviewAction::PreviousLine ? -1 : 1), lastLine);
+		position.column = 0;
+		announcement    = lines.at(position.line).text;
+		if (std::ranges::all_of(announcement, [](const QChar ch) { return ch.isSpace(); }))
+			announcement = QStringLiteral("Blank");
+		break;
+	case OutputReviewAction::PreviousWord:
+	case OutputReviewAction::NextWord:
+	{
+		const bool previous = action == OutputReviewAction::PreviousWord;
+		for (int line = position.line; line >= 0 && line <= lastLine; line += previous ? -1 : 1)
+		{
+			const QString     &lineText = lines.at(line).text;
+			const int          column   = line == position.line ? position.column
+			                              : previous            ? sizeToInt(lineText.size())
+			                                                    : -1;
+			TextBoundaryResult word     = wordBoundaryInLine(
+			    lineText, column, previous ? TextBoundaryQuery::Before : TextBoundaryQuery::After);
+			if (!word.text.isEmpty())
+			{
+				position     = {line, word.startOffset};
+				announcement = std::move(word.text);
+				break;
+			}
+		}
+		break;
+	}
+	case OutputReviewAction::LineStart:
+		position.column = 0;
+		announcement    = lines.at(position.line).text;
+		break;
+	case OutputReviewAction::LineEnd:
+	{
+		const QString &lineText = lines.at(position.line).text;
+		position.column         = sizeToInt(lineText.size());
+		announcement = wordBoundaryInLine(lineText, position.column, TextBoundaryQuery::Before).text;
+		break;
+	}
+	case OutputReviewAction::Live:
+	case OutputReviewAction::Count:
+		return;
+	}
+
+	m_outputKeyboardReview =
+	    OutputKeyboardReview{position, captureOutputKeyboardReviewSource(lines, position)};
+	m_accessibleOutputReviewActive                   = false;
+	m_accessibleOutputReviewTargetKind               = AccessibleOutputReviewTargetKind::None;
+	m_accessibleOutputReviewLastNotifiedCursorOffset = -1;
+	m_accessibleOutputReviewLastNotifiedScrollValue  = -1;
+
+	const AccessibleOutputReviewSpeechTarget speechTarget = accessibleOutputReviewSpeechTarget();
+	const int                                offset =
+	    QAccessible::isActive()
+	        ? saturatedAccessibleAdd(accessibleOutputOffsetForLine(lines, position.line), position.column)
+	        : -1;
+	notifyAccessibleOutputReviewTarget(offset, announcement, speechTarget);
 }
 
 void WorldView::updateAccessibleOutputReviewCursor(const bool forceNotify) const
@@ -4643,12 +4872,11 @@ void WorldView::clearAccessibleOutputReviewCursor() const
 		return;
 	}
 
-	const NativeOutputRenderLines &lines        = nativeOutputRenderLines();
-	const int                      cursorOffset = accessibleOutputCharacterCount(lines);
-	const bool changed = wasActive && m_accessibleOutputReviewLastNotifiedCursorOffset != cursorOffset;
+	const int  cursorOffset = accessibleOutputCursorPosition();
+	const bool changed      = wasActive && m_accessibleOutputReviewLastNotifiedCursorOffset != cursorOffset;
 	m_accessibleOutputReviewLastNotifiedCursorOffset = -1;
 	m_accessibleOutputReviewLastNotifiedScrollValue  = -1;
-	if (changed)
+	if (changed && accessibleOutputCursorEventsEnabled())
 		notifyAccessibleOutputCaretMoved(cursorOffset);
 }
 
@@ -4682,8 +4910,7 @@ void WorldView::setAccessibleOutputCursorPosition(const int cursorOffset) const
 
 void WorldView::notifyAccessibleOutputCaretMoved(const int cursorOffset) const
 {
-	if (!QAccessible::isActive() || !accessibleOutputCursorEventsEnabled() || !m_nativeOutputCanvas ||
-	    !m_nativeOutputCanvas->isVisible())
+	if (!QAccessible::isActive() || !m_nativeOutputCanvas || !m_nativeOutputCanvas->isVisible())
 		return;
 	QAccessibleTextCursorEvent event(m_nativeOutputCanvas, cursorOffset);
 	QAccessible::updateAccessibility(&event);
@@ -4707,13 +4934,9 @@ void WorldView::notifyAccessibleOutputReviewTarget(const int cursorOffset, const
 	if (speechTarget == AccessibleOutputReviewSpeechTarget::MushReader && m_runtime)
 		static_cast<void>(m_runtime->speakMushReaderReviewText(spokenText));
 
+	notifyAccessibleOutputCaretMoved(cursorOffset);
 	if (!QAccessible::isActive() || !m_nativeOutputCanvas || !m_nativeOutputCanvas->isVisible())
 		return;
-	if (!accessibleOutputCursorEventsEnabled(speechTarget))
-		return;
-
-	QAccessibleTextCursorEvent cursorEvent(m_nativeOutputCanvas, cursorOffset);
-	QAccessible::updateAccessibility(&cursorEvent);
 
 	if (selectionStart >= 0 && selectionEnd >= selectionStart)
 	{
@@ -4733,7 +4956,7 @@ void WorldView::notifyAccessibleOutputReviewRangeTarget(
     const NativeOutputRenderLines &lines, const int lineIndex, const int cursorOffset,
     const int selectionStart, const int selectionEnd, const AccessibleOutputReviewTargetKind targetKind) const
 {
-	if (lines.isEmpty() || lineIndex < 0 || lineIndex >= lines.size())
+	if (lineIndex < 0 || lineIndex >= lines.size())
 		return;
 	const AccessibleOutputReviewSpeechTarget speechTarget = accessibleOutputReviewSpeechTarget();
 	if (!accessibleOutputCursorEventsEnabled(speechTarget) ||
@@ -4789,7 +5012,7 @@ void WorldView::clearAccessibleOutputSelectionReviewState() const
 	m_accessibleOutputReviewTargetKind = AccessibleOutputReviewTargetKind::SplitTopPane;
 	m_accessibleOutputReviewLastNotifiedCursorOffset = cursorOffset;
 	m_accessibleOutputReviewLastNotifiedScrollValue  = scrollValue;
-	if (changed)
+	if (changed && accessibleOutputCursorEventsEnabled())
 		notifyAccessibleOutputCaretMoved(cursorOffset);
 }
 
@@ -5763,7 +5986,8 @@ void WorldView::removeNativePartialRenderLineOverlay() const
 	m_nativeRenderModel->m_nativePartialRenderLineSpans.clear();
 	m_nativeRenderModel->m_nativePartialRenderLineSourceRevision = 0;
 
-	bumpNativeRenderLineCacheRevision(NativeRenderCacheDeltaKind::TailRemove, oldLineCount, tailMutated);
+	bumpNativeRenderLineCacheRevision(NativeRenderCacheDeltaKind::TailRemove, oldLineCount, tailMutated, 0, 0,
+	                                  false, true);
 }
 
 void WorldView::applyNativePartialRenderLineOverlay() const
@@ -5826,7 +6050,7 @@ void WorldView::applyNativePartialRenderLineOverlay() const
 
 	m_nativeRenderModel->m_nativePartialRenderLineApplied = true;
 	bumpNativeRenderLineCacheRevision(NativeRenderCacheDeltaKind::TailAppend, oldLineCount,
-	                                  appendToLastBaseLine);
+	                                  appendToLastBaseLine, 0, 0, false, true);
 	m_nativeRenderModel->m_nativePartialRenderLineEffectiveRevision =
 	    m_nativeRenderModel->m_nativeRenderLineCacheRevision;
 }
@@ -5835,13 +6059,17 @@ const WorldView::NativeOutputRenderLines &WorldView::finalizeNativeOutputRenderL
 {
 	if (!m_nativeRenderModel->m_nativeHasPartialOutput ||
 	    m_nativeRenderModel->m_nativePartialOutputText.isEmpty())
-	{
 		removeNativePartialRenderLineOverlay();
-		return m_nativeRenderModel->m_nativeRenderLineCache;
+	else
+		applyNativePartialRenderLineOverlay();
+	const NativeOutputRenderLines &lines = m_nativeRenderModel->m_nativeRenderLineCache;
+	if (const WorldView *const owner = outputKeyboardReviewOwnerForRenderUpdate();
+	    owner && owner->m_runtimeOutputMutationBatchDepth == 0 &&
+	    owner->m_outputKeyboardReview->needsSourceResolution)
+	{
+		static_cast<void>(owner->outputKeyboardReviewPosition(lines));
 	}
-
-	applyNativePartialRenderLineOverlay();
-	return m_nativeRenderModel->m_nativeRenderLineCache;
+	return lines;
 }
 
 quint64 WorldView::nativeLayoutStyleKey() const
@@ -7821,16 +8049,18 @@ const QTextLayout *WorldView::nativeLayoutForLine(const int index) const
 void WorldView::bumpNativeRenderLineCacheRevision(const NativeRenderCacheDeltaKind kind,
                                                   const int oldLineCount, const bool tailLineMutated,
                                                   const int headTrimCount, const int stablePrefixCount,
-                                                  const bool headLineMutated) const
+                                                  const bool headLineMutated,
+                                                  const bool tailRuntimeSourcesUnchanged) const
 {
 	NativeRenderCacheDelta delta;
-	delta.kind              = kind;
-	delta.oldLineCount      = qMax(0, oldLineCount);
-	delta.newLineCount      = sizeToInt(m_nativeRenderModel->m_nativeRenderLineCache.size());
-	delta.tailLineMutated   = tailLineMutated;
-	delta.headLineMutated   = headLineMutated;
-	delta.headTrimCount     = qMax(0, headTrimCount);
-	delta.stablePrefixCount = qMax(0, stablePrefixCount);
+	delta.kind                        = kind;
+	delta.oldLineCount                = qMax(0, oldLineCount);
+	delta.newLineCount                = sizeToInt(m_nativeRenderModel->m_nativeRenderLineCache.size());
+	delta.tailLineMutated             = tailLineMutated;
+	delta.tailRuntimeSourcesUnchanged = tailRuntimeSourcesUnchanged;
+	delta.headLineMutated             = headLineMutated;
+	delta.headTrimCount               = qMax(0, headTrimCount);
+	delta.stablePrefixCount           = qMax(0, stablePrefixCount);
 	commitNativeRenderCacheDelta(delta);
 }
 
@@ -8072,6 +8302,7 @@ void WorldView::consumeNativeRenderCacheDelta(const NativeRenderCacheDelta &delt
 	}
 	transformOutputFindCursorForNativeRenderDelta(delta);
 	transformNativeOutputSelectionForNativeRenderDelta(delta);
+	transformOutputKeyboardReview(delta);
 	const NativeRowAdvance                 defaultLineAdvance = m_nativeLayoutCachedRowAdvance.hundredths > 0
 	                                                                ? m_nativeLayoutCachedRowAdvance
 	                                                                : NativeRowAdvance{100};
@@ -8108,10 +8339,10 @@ void WorldView::consumeNativeRenderCacheDelta(const NativeRenderCacheDelta &delt
 	m_nativeConsumedRenderRevision = delta.revision;
 }
 
-WorldView::NativeOutputEndpointDeltaTransform
-WorldView::transformNativeOutputEndpointForDelta(NativeOutputPosition         &position,
-                                                 const NativeRenderCacheDelta &delta)
+WorldView::NativeOutputEndpointDeltaTransform WorldView::transformNativeOutputEndpointForDelta(
+    NativeOutputPosition &position, const NativeRenderCacheDelta &delta, const bool trackTailMutation)
 {
+	const bool                         tailLineMutated = trackTailMutation && delta.tailLineMutated;
 	NativeOutputEndpointDeltaTransform result;
 	auto                               applyHeadTrim = [&]
 	{
@@ -8128,7 +8359,7 @@ WorldView::transformNativeOutputEndpointForDelta(NativeOutputPosition         &p
 	auto markMutatedBoundary = [&]
 	{
 		if ((delta.headLineMutated && position.line == 0) ||
-		    (delta.tailLineMutated && position.line == delta.newLineCount - 1))
+		    (tailLineMutated && position.line == delta.newLineCount - 1))
 		{
 			result.sourceResolutionRequired = true;
 		}
@@ -8137,7 +8368,7 @@ WorldView::transformNativeOutputEndpointForDelta(NativeOutputPosition         &p
 	switch (delta.kind)
 	{
 	case NativeRenderCacheDeltaKind::TailAppend:
-		if ((delta.tailLineMutated && position.line == delta.oldLineCount - 1) ||
+		if ((tailLineMutated && position.line == delta.oldLineCount - 1) ||
 		    (delta.headLineMutated && position.line == 0))
 		{
 			result.sourceResolutionRequired = true;
@@ -8514,12 +8745,14 @@ void WorldView::rebuildNativeRenderCacheFromLineEntries(
 	int                                                currentLineFlags            = 0;
 	bool                                               currentLogicalLineHasSource = false;
 	const int                                          runtimeLineCount            = sizeToInt(lines.size());
+	const WorldView *const reviewOwner = outputKeyboardReviewOwnerForRenderUpdate();
+	const qint64 reviewSource = reviewOwner ? reviewOwner->m_outputKeyboardReview->source.lineNumber : 0;
+	OutputKeyboardReviewSourceLocation rebuiltReviewSource;
 	for (int runtimeIndex = 0; runtimeIndex < runtimeLineCount; ++runtimeIndex)
 	{
 		const WorldRuntime::LineEntry &entry = lines.at(runtimeIndex);
 		if (!nativeOutputEntryVisible(entry, runtimeIndex))
 			continue;
-
 		QString                          displayText(entry.text);
 		QVector<WorldRuntime::StyleSpan> displaySpans(entry.spans);
 		buildDisplayLine(entry, previousLineTime, displayText, displaySpans);
@@ -8527,6 +8760,12 @@ void WorldView::rebuildNativeRenderCacheFromLineEntries(
 		const int  prefixLength = qMax(0, sizeToInt(displayText.size()) - sizeToInt(entry.text.size()));
 		const int  textLength   = sizeToInt(displayText.size()) - prefixLength;
 		const bool firstSource  = !currentLogicalLineHasSource;
+		if (reviewSource > 0 && entry.lineNumber == reviewSource)
+		{
+			rebuiltReviewSource = reviewOwner->outputKeyboardReviewSourceLocation(
+			    sizeToInt(m_nativeRenderModel->m_nativeRenderLineCache.size()),
+			    {entry.lineNumber, renderStart, prefixLength, renderStart + prefixLength, textLength});
+		}
 
 		if (firstSource)
 		{
@@ -8641,6 +8880,8 @@ void WorldView::rebuildNativeRenderCacheFromLineEntries(
 	}
 
 	++m_nativeRenderCacheFullRebuilds;
+	if (rebuiltReviewSource.row >= 0)
+		reviewOwner->m_outputKeyboardReview->rebuiltSource = rebuiltReviewSource;
 	bumpNativeRenderLineCacheRevision(NativeRenderCacheDeltaKind::FullReset, oldLineCount);
 }
 
@@ -8946,6 +9187,9 @@ WorldView::nativeOutputRenderLines(const bool reconcileDuringRuntimeBatch) const
 			m_nativeRenderModel->m_nativeCachedRuntimeLastEntry      = {};
 		}
 
+		const WorldView *const reviewOwner = outputKeyboardReviewOwnerForRenderUpdate();
+		const qint64 reviewSource = reviewOwner ? reviewOwner->m_outputKeyboardReview->source.lineNumber : 0;
+		OutputKeyboardReviewSourceLocation rebuiltReviewSource;
 		for (int i = startIndex; i < rangeEnd; ++i)
 		{
 			const WorldRuntime::LineEntry &entry = runtimeLines.at(i);
@@ -8957,13 +9201,14 @@ WorldView::nativeOutputRenderLines(const bool reconcileDuringRuntimeBatch) const
 			buildDisplayLine(entry, previousLineTime, displayText, displaySpans);
 			const int prefixLength = qMax(0, sizeToInt(displayText.size()) - sizeToInt(entry.text.size()));
 			const int textLength   = sizeToInt(displayText.size()) - prefixLength;
+			int       renderStart  = 0;
 
 			if (!m_nativeRenderModel->m_nativeCachedRuntimeLastHardReturn &&
 			    !m_nativeRenderModel->m_nativeRenderLineCache.isEmpty())
 			{
 				NativeOutputRenderLine &line = m_nativeRenderModel->m_nativeRenderLineCache.last();
 				tailMutated                  = true;
-				const int renderStart        = sizeToInt(line.text.size());
+				renderStart                  = sizeToInt(line.text.size());
 				line.text += displayText;
 				line.fadeTimestamp = entry.time;
 				extendNativeRuntimeLineRange(line, entry.lineNumber,
@@ -8995,6 +9240,12 @@ WorldView::nativeOutputRenderLines(const bool reconcileDuringRuntimeBatch) const
 				cacheChanged = true;
 			}
 
+			if (reviewSource > 0 && entry.lineNumber == reviewSource)
+			{
+				rebuiltReviewSource = reviewOwner->outputKeyboardReviewSourceLocation(
+				    sizeToInt(m_nativeRenderModel->m_nativeRenderLineCache.size()) - 1,
+				    {entry.lineNumber, renderStart, prefixLength, renderStart + prefixLength, textLength});
+			}
 			m_nativeRenderModel->m_nativeCachedRuntimeLastHardReturn = entry.hardReturn;
 			previousLineTime                                         = entry.time;
 			if (entry.hardReturn && pendingMutatedRenderLineHashIndex >= 0 &&
@@ -9029,10 +9280,12 @@ WorldView::nativeOutputRenderLines(const bool reconcileDuringRuntimeBatch) const
 				                          qMax(0, firstChangedLine)));
 			recordNativeAppendDiagnostic(diagnosticKind, startIndex, rangeEnd - startIndex);
 			++m_nativeRenderCacheIncrementalUpdates;
+			if (rebuiltReviewSource.row >= 0)
+				reviewOwner->m_outputKeyboardReview->rebuiltSource = rebuiltReviewSource;
 			if (!suppressRevisionBump)
 			{
 				bumpNativeRenderLineCacheRevision(NativeRenderCacheDeltaKind::TailAppend, oldLineCount,
-				                                  tailMutated);
+				                                  tailMutated, 0, 0, false, true);
 			}
 		}
 	};
@@ -9068,6 +9321,9 @@ WorldView::nativeOutputRenderLines(const bool reconcileDuringRuntimeBatch) const
 		int                                                rebuiltFlags = 0;
 		bool                                               hasSource    = false;
 		QDateTime                                          previousLineTime;
+		const WorldView *const reviewOwner = outputKeyboardReviewOwnerForRenderUpdate();
+		const qint64 reviewSource = reviewOwner ? reviewOwner->m_outputKeyboardReview->source.lineNumber : 0;
+		OutputKeyboardReviewSourceLocation rebuiltReviewSource;
 
 		for (int i = startIndex; i < runtimeLines.size(); ++i)
 		{
@@ -9081,6 +9337,11 @@ WorldView::nativeOutputRenderLines(const bool reconcileDuringRuntimeBatch) const
 			const int  prefixLength = qMax(0, sizeToInt(displayText.size()) - sizeToInt(entry.text.size()));
 			const int  textLength   = sizeToInt(displayText.size()) - prefixLength;
 			const bool firstSource  = !hasSource;
+			if (reviewSource > 0 && entry.lineNumber == reviewSource)
+			{
+				rebuiltReviewSource = reviewOwner->outputKeyboardReviewSourceLocation(
+				    0, {entry.lineNumber, renderStart, prefixLength, renderStart + prefixLength, textLength});
+			}
 
 			if (firstSource)
 			{
@@ -9152,10 +9413,13 @@ WorldView::nativeOutputRenderLines(const bool reconcileDuringRuntimeBatch) const
 		const QVector<QString> removedText  = nativeRenderTextRange(0, 1);
 		m_nativeRenderModel->m_nativeRenderLineCache.first() = std::move(rebuiltLine);
 		recordNativeRenderTextEdit(0, removedText, nativeRenderTextRange(0, 1));
+		if (rebuiltReviewSource.row >= 0)
+			reviewOwner->m_outputKeyboardReview->rebuiltSource = rebuiltReviewSource;
 		if (!suppressRevisionBump)
 		{
 			++m_nativeRenderCacheIncrementalUpdates;
-			bumpNativeRenderLineCacheRevision(NativeRenderCacheDeltaKind::HeadMutation, oldLineCount);
+			bumpNativeRenderLineCacheRevision(NativeRenderCacheDeltaKind::HeadMutation, oldLineCount, false,
+			                                  0, 0, true);
 		}
 		return true;
 	};
@@ -9750,6 +10014,13 @@ WorldView::nativeOutputRenderLines(const bool reconcileDuringRuntimeBatch) const
 		const QVector<QString> removedText  = nativeRenderTextRange(renderIndex, 1);
 		m_nativeRenderModel->m_nativeRenderLineCache[renderIndex] = std::move(renderLine);
 		recordNativeRenderTextEdit(renderIndex, removedText, nativeRenderTextRange(renderIndex, 1));
+		if (const WorldView *const reviewOwner = outputKeyboardReviewOwnerForRenderUpdate();
+		    reviewOwner && reviewOwner->m_outputKeyboardReview->source.lineNumber == runtimeLineNumber)
+		{
+			reviewOwner->m_outputKeyboardReview->rebuiltSource =
+			    reviewOwner->outputKeyboardReviewSourceLocation(
+			        renderIndex, {runtimeLineNumber, 0, prefixLength, prefixLength, textLength});
+		}
 		if (runtimeIndex == 0)
 			m_nativeRenderModel->m_nativeCachedRuntimeFirstEntry = entry;
 		if (runtimeIndex == runtimeLines.size() - 1)
@@ -9879,7 +10150,7 @@ WorldView::nativeOutputRenderLines(const bool reconcileDuringRuntimeBatch) const
 								             : NativeRenderCacheDeltaKind::TailAppend;
 							bumpNativeRenderLineCacheRevision(deltaKind, oldLineCountBeforeHeadTrim,
 							                                  appendTailMutated, trimmedHeadCount, 0,
-							                                  headLineRestitched);
+							                                  headLineRestitched, true);
 						}
 						else
 						{
@@ -10002,7 +10273,7 @@ WorldView::nativeOutputRenderLines(const bool reconcileDuringRuntimeBatch) const
 				    cacheTrimmed ? NativeRenderCacheDeltaKind::HeadTrimTailAppend
 					             : NativeRenderCacheDeltaKind::TailAppend;
 				bumpNativeRenderLineCacheRevision(deltaKind, oldLineCountBeforeHeadTrim, appendTailMutated,
-				                                  trimmedHeadCount, 0, headLineRestitched);
+				                                  trimmedHeadCount, 0, headLineRestitched, true);
 			}
 			else
 			{
@@ -10524,14 +10795,17 @@ void WorldView::applyResolvedOutputSelection(const bool hasSelection, const int 
 		m_runtime->notifyOutputSelectionChanged();
 }
 
-void WorldView::clearNativeOutputSelection(const bool notify)
+void WorldView::clearNativeOutputSelection(const bool notify, const bool preserveFindReview)
 {
 	m_selectionAutoScrollTimer->stop();
-	const bool  hadNativeSelection = m_nativeOutputSelection.hasSelection;
-	const bool  hadNativeState = m_nativeOutputSelection.hasSelection || m_nativeOutputSelection.dragging ||
-	                             m_nativeOutputSelection.sourceView != nullptr;
-	const QRect oldPaneRect    = nativeOutputSelectionRepaintRect(m_nativeOutputSelection);
-	m_nativeOutputSelection    = {};
+	const bool hadNativeSelection = m_nativeOutputSelection.hasSelection;
+	const bool hadNativeState = m_nativeOutputSelection.hasSelection || m_nativeOutputSelection.dragging ||
+	                            m_nativeOutputSelection.sourceView != nullptr;
+	if (!preserveFindReview && hadNativeState && m_outputKeyboardReview &&
+	    m_outputKeyboardReview->pendingFind)
+		m_outputKeyboardReview.reset();
+	const QRect oldPaneRect              = nativeOutputSelectionRepaintRect(m_nativeOutputSelection);
+	m_nativeOutputSelection              = {};
 	m_nativeOutputWordSelectionCandidate = {};
 	m_nativeOutputTripleClickTimer.invalidate();
 	m_nativeOutputTripleClickView           = nullptr;
@@ -10694,45 +10968,54 @@ WorldView::NativeOutputSourceAnchor WorldView::captureNativeOutputSourceAnchor(
 	if (position.line < 0 || position.line >= sizeToInt(lines.size()))
 		return {};
 
-	const QVector<NativeOutputSourceFragment> fragments = nativeOutputSourceFragments(lines, position.line);
-	const NativeOutputSourceFragment         *fallbackFragment = nullptr;
-	for (const NativeOutputSourceFragment &fragment : fragments)
+	const NativeOutputRenderLine &line  = lines.at(position.line);
+	const auto                   &spans = line.compositeRuntimeSourceSpans;
+	const auto reachesColumn            = [column = position.column, preferPreviousFragment](const int end)
+	{ return preferPreviousFragment ? end >= column : end > column; };
+	WorldOutputRenderModel::RuntimeSourceSpan span{
+	    line.firstRuntimeLineNumber, 0, line.simpleRuntimePrefixLength, line.simpleRuntimePrefixLength,
+	    line.simpleRuntimeTextLength};
+	if (!spans.isEmpty())
 	{
-		const int fragmentEnd = fragment.renderStart + fragment.renderLength;
-		if (position.column < fragment.renderStart || position.column > fragmentEnd)
-		{
-			continue;
-		}
-		if (position.column == fragmentEnd && !preferPreviousFragment)
-		{
-			fallbackFragment = &fragment;
-			continue;
-		}
-		NativeOutputSourceAnchor anchor;
-		anchor.kind            = fragment.kind;
-		anchor.lineNumber      = fragment.lineNumber;
-		anchor.partialRevision = fragment.partialRevision;
-		anchor.fragmentOffset  = position.column - fragment.renderStart;
-		anchor.gravity         = gravity;
-		anchor.fragmentSnapshot =
-		    lines.at(position.line).text.mid(fragment.renderStart, fragment.renderLength);
-		anchor.valid = true;
-		return anchor;
+		// Spans are ordered by their rendered offsets. Runtime line numbers can be out of order.
+		const auto matching = std::ranges::partition_point(
+		    spans, [&reachesColumn](const auto &candidate)
+		    { return !reachesColumn(candidate.textStart + candidate.textLength); });
+		span = matching != spans.cend() ? *matching : spans.constLast();
 	}
-	if (fallbackFragment)
+
+	NativeOutputSourceFragment fragment;
+	const bool                 hasPartial =
+	    m_nativeRenderModel->m_nativePartialRenderLineApplied && position.line == lines.size() - 1;
+	if (hasPartial && (span.lineNumber <= 0 || !reachesColumn(span.textStart + span.textLength)))
 	{
-		NativeOutputSourceAnchor anchor;
-		anchor.kind            = fallbackFragment->kind;
-		anchor.lineNumber      = fallbackFragment->lineNumber;
-		anchor.partialRevision = fallbackFragment->partialRevision;
-		anchor.fragmentOffset  = position.column - fallbackFragment->renderStart;
-		anchor.gravity         = gravity;
-		anchor.fragmentSnapshot =
-		    lines.at(position.line).text.mid(fallbackFragment->renderStart, fallbackFragment->renderLength);
-		anchor.valid = true;
-		return anchor;
+		const int length = sizeToInt(m_nativeRenderModel->m_nativePartialRenderLineText.size());
+		fragment         = {NativeOutputSourceFragmentKind::PartialOutput, 0,
+		                    m_nativeRenderModel->m_nativePartialRenderLineSourceRevision,
+		                    sizeToInt(line.text.size()) - length, length};
 	}
-	return {};
+	else if (span.lineNumber > 0)
+	{
+		if (span.prefixLength > 0 && reachesColumn(span.prefixStart + span.prefixLength))
+			fragment = {NativeOutputSourceFragmentKind::RuntimeLinePrefix, span.lineNumber, 0,
+			            span.prefixStart, span.prefixLength};
+		else
+			fragment = {NativeOutputSourceFragmentKind::RuntimeLine, span.lineNumber, 0, span.textStart,
+			            span.textLength};
+	}
+	else
+		return {};
+
+	if (position.column < fragment.renderStart ||
+	    position.column > fragment.renderStart + fragment.renderLength)
+		return {};
+	return {fragment.kind,
+	        fragment.lineNumber,
+	        fragment.partialRevision,
+	        position.column - fragment.renderStart,
+	        gravity,
+	        line.text.mid(fragment.renderStart, fragment.renderLength),
+	        true};
 }
 
 bool WorldView::resolveNativeOutputSourceAnchor(
@@ -10959,7 +11242,7 @@ void WorldView::applyPendingNativeSelectionRenderDelta(const NativeOutputRenderL
 	{
 		if (m_runtimeOutputMutationBatchDepth > 0)
 			return;
-		clearNativeOutputSelection(true);
+		clearNativeOutputSelection(true, true);
 		return;
 	}
 
@@ -10970,7 +11253,7 @@ void WorldView::applyPendingNativeSelectionRenderDelta(const NativeOutputRenderL
 	{
 		if (m_runtimeOutputMutationBatchDepth > 0)
 			return;
-		clearNativeOutputSelection(true);
+		clearNativeOutputSelection(true, true);
 		return;
 	}
 
@@ -11106,6 +11389,8 @@ void WorldView::setNativeOutputSelection(const WrapTextBrowser      *sourceView,
 
 void WorldView::publishNativeOutputSelectionChange(const NativeOutputSelectionState &previousSelection)
 {
+	if (m_outputKeyboardReview && m_outputKeyboardReview->pendingFind)
+		m_outputKeyboardReview.reset();
 	QRect repaintRect = nativeOutputSelectionRepaintRect(previousSelection);
 	appendValidRepaintRect(repaintRect, nativeOutputSelectionRepaintRect(m_nativeOutputSelection));
 	if (repaintRect.isValid())
@@ -13272,6 +13557,17 @@ void WorldView::selectOutputRange(int zeroBasedLine, int startColumn, int endCol
 	const_cast<WorldView *>(this)->setNativeOutputSelection(m_output, {zeroBasedLine, startColumn},
 	                                                        {zeroBasedLine, endColumn}, false);
 
+	if (m_commandInteractionEnabled && zeroBasedLine < lines.size())
+	{
+		const NativeOutputPosition position{zeroBasedLine, startColumn};
+		m_outputKeyboardReview =
+		    OutputKeyboardReview{.position    = position,
+			                     .source      = captureOutputKeyboardReviewSource(lines, position),
+			                     .pendingFind = true};
+	}
+	else
+		m_outputKeyboardReview.reset();
+
 	if (!m_output || !m_output->viewport())
 		return;
 
@@ -14702,6 +14998,8 @@ void WorldView::updateRuntimePartialOutputText(const QString                    
 		return;
 	}
 
+	if (m_nativeRenderModel->m_nativePartialOutputRevision != partialLineRevision)
+		m_nativeRenderModel->m_nativePartialReservedLineNumber = 0;
 	m_nativeRenderModel->m_nativeHasPartialOutput      = true;
 	m_nativeRenderModel->m_nativePartialOutputText     = text;
 	m_nativeRenderModel->m_nativePartialOutputSpans    = std::move(partialSpans);
@@ -14716,7 +15014,8 @@ void WorldView::clearPartialOutput()
 	m_nativeRenderModel->m_nativeHasPartialOutput = false;
 	m_nativeRenderModel->m_nativePartialOutputText.clear();
 	m_nativeRenderModel->m_nativePartialOutputSpans.clear();
-	m_nativeRenderModel->m_nativePartialOutputRevision = 0;
+	m_nativeRenderModel->m_nativePartialOutputRevision     = 0;
+	m_nativeRenderModel->m_nativePartialReservedLineNumber = 0;
 	if (m_runtimeOutputMutationBatchDepth > 0)
 	{
 		m_runtimeBatchPartialClearPending = true;
@@ -14774,6 +15073,19 @@ void WorldView::rebindNativePartialOutputAnchors(const quint64 partialLineRevisi
 {
 	if (runtimeLineNumber <= 0)
 		return;
+
+	if (m_nativeRenderModel->m_nativeHasPartialOutput &&
+	    m_nativeRenderModel->m_nativePartialOutputRevision == partialLineRevision)
+	{
+		m_nativeRenderModel->m_nativePartialReservedLineNumber = runtimeLineNumber;
+	}
+	if (m_outputKeyboardReview &&
+	    m_outputKeyboardReview->source.kind == NativeOutputSourceFragmentKind::PartialOutput &&
+	    m_outputKeyboardReview->source.partialRevision == partialLineRevision)
+	{
+		// The review source stays on the partial line until the renderer publishes this runtime line.
+		m_outputKeyboardReview->source.lineNumber = runtimeLineNumber;
+	}
 
 	auto rebind = [partialLineRevision, runtimeLineNumber](NativeOutputSourceAnchor &anchor)
 	{
@@ -14916,6 +15228,7 @@ void WorldView::applyOutputPresentationMutation(const WorldRuntime::OutputPresen
 		}
 		if (mutation.kind == Kind::Clear)
 		{
+			m_outputKeyboardReview.reset();
 			invalidateOutputFindCursor();
 			clearNativeOutputSelection(true);
 			if (m_runtimeOutputMutationBatchDepth > 0)
@@ -15111,6 +15424,7 @@ void WorldView::clearOutputBuffer()
 {
 	if (m_runtimeOutputMutationBatchDepth > 0)
 		m_runtimeOutputMutationBatchNeedsRebuild = true;
+	m_outputKeyboardReview.reset();
 	invalidateOutputFindCursor();
 	stopIncrementalHyperlinkRestyle();
 	m_pendingOutput.clear();
@@ -15121,6 +15435,7 @@ void WorldView::clearOutputBuffer()
 	m_nativeRenderModel->m_nativePartialOutputText.clear();
 	m_nativeRenderModel->m_nativePartialOutputSpans.clear();
 	m_nativeRenderModel->m_nativePartialOutputRevision           = 0;
+	m_nativeRenderModel->m_nativePartialReservedLineNumber       = 0;
 	m_nativeRenderModel->m_lastCompletedPartialRevision          = 0;
 	m_nativeRenderModel->m_lastCompletedPartialRuntimeLineNumber = 0;
 	if (m_runtime)
@@ -15179,7 +15494,8 @@ void WorldView::restoreOutputFromPersistedLines(const IndexedRingBuffer<WorldRun
 		m_nativeRenderModel->m_nativeHasPartialOutput = false;
 		m_nativeRenderModel->m_nativePartialOutputText.clear();
 		m_nativeRenderModel->m_nativePartialOutputSpans.clear();
-		m_nativeRenderModel->m_nativePartialOutputRevision = 0;
+		m_nativeRenderModel->m_nativePartialOutputRevision     = 0;
+		m_nativeRenderModel->m_nativePartialReservedLineNumber = 0;
 	}
 
 	m_accessibleOutputPendingTailAppend = false;
@@ -15211,7 +15527,7 @@ void WorldView::restoreOutputFromPersistedLines(const IndexedRingBuffer<WorldRun
 
 	const NativeOutputRenderLines &renderLines = nativeOutputRenderLines();
 	if (renderLines.isEmpty())
-		clearNativeOutputSelection(true);
+		clearNativeOutputSelection(true, true);
 	else
 		applyPendingNativeSelectionRenderDelta(renderLines);
 	syncOutputTextVisibilityForNativeCanvas();
@@ -17980,7 +18296,8 @@ bool WorldView::eventFilter(QObject *watched, QEvent *event)
 	{
 		if (const auto *keyEvent = dynamic_cast<QKeyEvent *>(event);
 		    keyEvent && (hasWorldAcceleratorBinding(keyEvent) || hasCommandOptionShortcut(keyEvent) ||
-		                 hasCommandHistoryShortcut(keyEvent) || hasOutputNavigationShortcut(keyEvent)))
+		                 hasCommandHistoryShortcut(keyEvent) || hasOutputNavigationShortcut(keyEvent) ||
+		                 outputReviewAction(keyEvent)))
 		{
 			event->accept();
 			return true;
@@ -18012,6 +18329,8 @@ bool WorldView::eventFilter(QObject *watched, QEvent *event)
 				event->accept();
 				return true;
 			}
+			if (handleOutputReviewShortcut(keyEvent))
+				return true;
 
 			if (handleOutputNavigationShortcut(keyEvent))
 			{
@@ -18708,8 +19027,9 @@ void WorldView::recallLastWord()
 
 void WorldView::applyShortcutPreferences()
 {
+	QSet<QString>                             overrides;
 	const QHash<QString, QList<QKeySequence>> shortcutsById =
-	    QMudShortcutPreferenceUtils::effectiveShortcutMapForAppPreferences();
+	    QMudShortcutPreferenceUtils::effectiveShortcutMapForAppPreferences(&overrides);
 	m_commandOptionNextShortcuts      = shortcutsById.value(QStringLiteral("CommandOptionNext"));
 	m_commandOptionPreviousShortcuts  = shortcutsById.value(QStringLiteral("CommandOptionPrevious"));
 	m_commandOptionBufferEndShortcuts = shortcutsById.value(QStringLiteral("CommandOptionBufferEnd"));
@@ -18724,6 +19044,40 @@ void WorldView::applyShortcutPreferences()
 	m_outputSplitStartShortcuts       = shortcutsById.value(QStringLiteral("OutputSplitStart"));
 	m_outputSplitEndShortcuts         = shortcutsById.value(QStringLiteral("OutputSplitEnd"));
 	m_recallLastWordShortcuts         = shortcutsById.value(QStringLiteral("RecallLastWord"));
+
+	const std::array reviewIds{
+	    QStringLiteral("OutputReviewPreviousLine"), QStringLiteral("OutputReviewNextLine"),
+	    QStringLiteral("OutputReviewPreviousWord"), QStringLiteral("OutputReviewNextWord"),
+	    QStringLiteral("OutputReviewLineStart"),    QStringLiteral("OutputReviewLineEnd"),
+	    QStringLiteral("OutputReviewLive"),
+	};
+	static_assert(reviewIds.size() == static_cast<std::size_t>(OutputReviewAction::Count));
+	for (std::size_t i = 0; i < reviewIds.size(); ++i)
+		m_outputReviewBindings[i] = {shortcutsById.value(reviewIds[i]), overrides.contains(reviewIds[i])};
+}
+
+std::optional<WorldView::OutputReviewAction> WorldView::outputReviewAction(const QKeyEvent *event) const
+{
+	if (!m_commandInteractionEnabled || !m_runtime)
+		return std::nullopt;
+	for (std::size_t i = 0; i < m_outputReviewBindings.size(); ++i)
+	{
+		const auto &[shortcuts, userConfigured] = m_outputReviewBindings[i];
+		if (eventMatchesCachedShortcut(event, shortcuts) &&
+		    (userConfigured || QAccessible::isActive() || m_runtime->hasMushReaderLiveSpeechOwner()))
+			return static_cast<OutputReviewAction>(i);
+	}
+	return std::nullopt;
+}
+
+bool WorldView::handleOutputReviewShortcut(QKeyEvent *event) const
+{
+	const auto action = outputReviewAction(event);
+	if (!action)
+		return false;
+	event->accept();
+	moveOutputKeyboardReview(*action);
+	return true;
 }
 
 void WorldView::removeLastHistoryEntry()
@@ -19788,6 +20142,9 @@ void InputTextEdit::keyPressEvent(QKeyEvent *event)
 		return;
 	}
 
+	if (m_view && m_view->handleOutputReviewShortcut(event))
+		return;
+
 	if (m_view && plainTab)
 	{
 		m_view->handleTabCompletionKeyPress();
@@ -19972,7 +20329,7 @@ bool InputTextEdit::event(QEvent *event)
 			}
 			if (isPasteShortcut || isPlainTab || isAllTypingOutputNavigationShortcut ||
 			    m_view->hasWorldAcceleratorBinding(keyEvent) || m_view->hasCommandOptionShortcut(keyEvent) ||
-			    m_view->hasCommandHistoryShortcut(keyEvent))
+			    m_view->hasCommandHistoryShortcut(keyEvent) || m_view->outputReviewAction(keyEvent))
 			{
 				event->accept();
 				return true;
