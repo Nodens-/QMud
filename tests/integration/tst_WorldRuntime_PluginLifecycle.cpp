@@ -8700,6 +8700,72 @@ end
 			                        QStringLiteral("draw_position")),
 			         QString());
 		}
+
+		static void topLevelAddAliasWithScriptCallbackLoadsWithoutReentrancy()
+		{
+			PluginStateTestDirectory tempDir;
+			QVERIFY(tempDir.isValid());
+
+			const QString pluginsDir = QDir(tempDir.path()).filePath(QStringLiteral("worlds/plugins"));
+			QVERIFY(QDir().mkpath(pluginsDir));
+			const QString pluginId   = QStringLiteral("9c1c6defcfeda87c9e6a1c03");
+			const QString pluginPath = QDir(pluginsDir).filePath(QStringLiteral("test_plugin.xml"));
+			QVERIFY(writeTextFile(pluginPath, QStringLiteral(R"xml(<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE qmud>
+<qmud>
+<plugin
+   name="test_plugin"
+   id="9c1c6defcfeda87c9e6a1c03"
+   language="Lua"
+   date_written="2026-12-14 01:08:36"
+   requires="15.00"
+   version="1.0"
+   >
+</plugin>
+
+<script>
+<![CDATA[
+top_level_loads = (top_level_loads or 0) + 1
+function on_test()
+  SetVariable("alias_fired", "yes")
+  Note("fired")
+end
+local status = AddAlias("test_alias", "^test$", "", alias_flag.Enabled + alias_flag.RegularExpression, "on_test")
+SetVariable("top_level_loads", string.format("%.0f", top_level_loads))
+SetVariable("add_alias_status", string.format("%.0f", status))
+]]>
+</script>
+</qmud>
+)xml")));
+
+			WorldRuntime runtime;
+			runtime.setStartupDirectory(tempDir.path());
+			runtime.setPluginsDirectory(QStringLiteral("worlds/plugins"));
+			runtime.applyDefaultWorldOptions();
+			runtime.setWorldAttribute(QStringLiteral("enable_aliases"), QStringLiteral("y"));
+			RuntimeCommandHarness harness(runtime);
+			QVERIFY(harness.showAndWait());
+
+			QString loadError;
+			QVERIFY2(runtime.loadPluginFile(QStringLiteral("test_plugin.xml"), &loadError),
+			         qPrintable(loadError));
+
+			QTRY_VERIFY_WITH_TIMEOUT(
+			    runtime.pluginForId(pluginId) && !runtime.pluginForId(pluginId)->installPending, 5000);
+			QCOMPARE(pluginVariable(runtime, pluginId, QStringLiteral("top_level_loads")),
+			         QStringLiteral("1"));
+			QCOMPARE(pluginVariable(runtime, pluginId, QStringLiteral("add_alias_status")),
+			         QStringLiteral("0"));
+			const WorldRuntime::Plugin *plugin = runtime.pluginForId(pluginId);
+			QVERIFY(plugin);
+			QCOMPARE(plugin->aliases.size(), 1);
+			QCOMPARE(plugin->aliases.constFirst().attributes.value(QStringLiteral("name")),
+			         QStringLiteral("test_alias"));
+
+			QCOMPARE(runtime.executeCommand(QStringLiteral("test")), eOK);
+			QTRY_COMPARE_WITH_TIMEOUT(pluginVariable(runtime, pluginId, QStringLiteral("alias_fired")),
+			                          QStringLiteral("yes"), 5000);
+		}
 };
 
 QTEST_MAIN(tst_WorldRuntime_PluginLifecycle)
