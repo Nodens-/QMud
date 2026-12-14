@@ -13248,6 +13248,7 @@ void LuaCallbackEngine::resetState()
 	m_worldBindingsReady         = false;
 	m_gmcpGlobalsAvailable       = false;
 	m_scriptLoaded               = false;
+	m_loadingScript              = false;
 	m_packageRestrictionsApplied = false;
 	m_callingPluginIdStack.clear();
 	m_dispatchSnapshotStack.clear();
@@ -50917,8 +50918,12 @@ bool LuaCallbackEngine::ensureState()
 		m_packageRestrictionsAppliedValue = m_allowPackage;
 	}
 
-	if (!m_scriptLoaded)
+	if (!m_scriptLoaded && !m_loadingScript)
 	{
+		m_loadingScript               = true;
+		const auto clearLoadingScript = qScopeGuard([this] { m_loadingScript = false; });
+		Q_UNUSED(clearLoadingScript);
+
 		ScriptExecutionDepthGuard   scriptLoadDepthGuard(this);
 		LuaCallbackExecutionContext topLevelContext;
 		pushActiveCallbackContext(this, std::move(topLevelContext));
