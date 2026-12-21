@@ -978,6 +978,7 @@ class tst_LuaCallbackEngine final : public QObject
 		void miniWindowDragReleaseSeesResizedCallbackState();
 		void absoluteMiniWindowBoundsRemainConsistentInsideCallback();
 		void deferredRuntimeMutationSkipsDestroyedRuntime();
+		void ensureStateGuardsTopLevelScriptReentrancyAndAllowsReload();
 		// NOLINTEND(readability-convert-member-functions-to-static)
 	private:
 		[[nodiscard]] static QSharedPointer<const LuaCallbackSnapshot>
@@ -36248,6 +36249,70 @@ end
 			mutation();
 	}
 	QVERIFY(teardownWorkerEngine(executor, engine));
+}
+
+void tst_LuaCallbackEngine::ensureStateGuardsTopLevelScriptReentrancyAndAllowsReload()
+{
+	WorldRuntime         runtime;
+	const QString        pluginId = QStringLiteral("ensure.state.reentrancy.plugin");
+	auto                 engine   = QSharedPointer<LuaCallbackEngine>::create();
+	WorldRuntime::Plugin plugin;
+	plugin.attributes.insert(QStringLiteral("id"), pluginId);
+	plugin.attributes.insert(QStringLiteral("name"), QStringLiteral("Ensure State Reentrancy"));
+	plugin.attributes.insert(QStringLiteral("language"), QStringLiteral("lua"));
+	plugin.attributes.insert(QStringLiteral("enabled"), QStringLiteral("1"));
+	plugin.enabled                           = true;
+	plugin.lua                               = engine;
+	WorldRuntimeTestAccess::plugins(runtime) = {plugin};
+	WorldRuntimeTestAccess::commitPluginStructure(runtime);
+
+	const QString                          initialScript = QStringLiteral(R"lua(
+top_level_loads = (top_level_loads or 0) + 1
+function top_level_alias_cb()
+end
+top_level_add_status = AddAlias("top_level_alias", "^ping$", "pong", alias_flag.Enabled + alias_flag.RegularExpression, "top_level_alias_cb")
+function report_top_level_loads()
+  return string.format("%.0f|%.0f", top_level_loads, top_level_add_status)
+end
+)lua");
+	LuaEngineObservedInitializationRequest init;
+	init.engine              = engine.data();
+	init.workerLifetimeOwner = engine;
+	init.runtime             = &runtime;
+	init.pluginId            = pluginId;
+	init.pluginName          = QStringLiteral("Ensure State Reentrancy");
+	init.scriptText          = initialScript;
+	runtime.dispatchInitializeLuaEnginesWithObservedCallbacks({init}, true);
+
+	LuaBatchDispatchRequest request;
+	request.engines             = {engine};
+	request.kind                = LuaBatchDispatchKind::StringInOut;
+	request.functionName        = QStringLiteral("report_top_level_loads");
+	request.stringArg           = QStringLiteral("ignored");
+	request.callbackSnapshotArg = captureMutableDispatchSnapshotForTest(runtime);
+	LuaBatchDispatchResult result =
+	    WorldRuntimeTestAccess::queuePluginCallbackDispatchResult(runtime, request);
+	QCOMPARE(result.stringResult, QStringLiteral("1|0"));
+	const WorldRuntime::Plugin *stored = runtime.pluginForId(pluginId);
+	QVERIFY(stored);
+	QCOMPARE(stored->aliases.size(), 1);
+
+	const QString reloadedScript = QStringLiteral(R"lua(
+reloaded_loads = (reloaded_loads or 0) + 1
+function report_reloaded_loads()
+  return string.format("%.0f", reloaded_loads)
+end
+)lua");
+	init.scriptText              = reloadedScript;
+	runtime.dispatchInitializeLuaEnginesWithObservedCallbacks({init}, true);
+	request.functionName        = QStringLiteral("report_reloaded_loads");
+	request.callbackSnapshotArg = captureMutableDispatchSnapshotForTest(runtime);
+	LuaBatchDispatchResult reloadedResult =
+	    WorldRuntimeTestAccess::queuePluginCallbackDispatchResult(runtime, request);
+	QCOMPARE(reloadedResult.stringResult, QStringLiteral("1"));
+
+	runtime.dispatchTeardownLuaEngines({engine}, true);
+	WorldRuntimeTestAccess::plugins(runtime).clear();
 }
 // NOLINTEND(readability-convert-member-functions-to-static)
 

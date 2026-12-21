@@ -773,6 +773,7 @@ class LuaCallbackEngine
 
 		QString                                            m_script;
 		bool                                               m_scriptLoaded{false};
+		bool                                               m_loadingScript{false};
 		bool                                               m_worldBindingsReady{false};
 		bool                                               m_gmcpGlobalsAvailable{false};
 		bool                                               m_allowPackage{true};
