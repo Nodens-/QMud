@@ -3948,11 +3948,6 @@ void AppController::syncMacBundlePayload(const QString &startupDir)
 #ifndef Q_OS_MACOS
 	Q_UNUSED(startupDir);
 #else
-	const auto sourceRoot = QCoreApplication::applicationDirPath();
-	const QDir srcDir(sourceRoot);
-	if (!srcDir.exists())
-		return;
-
 	const QDir dstRoot(startupDir);
 	if (!dstRoot.exists() && !QDir().mkpath(startupDir))
 		return;
@@ -3961,28 +3956,40 @@ void AppController::syncMacBundlePayload(const QString &startupDir)
 	const auto targetHasLegacyIni =
 	    directoryContainsFileCaseInsensitive(startupDir, QStringLiteral("MUSHCLIENT.INI"));
 
-	const auto   binaryName = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
-
-	QDirIterator dirIt(sourceRoot, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-	while (dirIt.hasNext())
+	const auto syncTree = [&](const QString &sourceRoot, const QString &skipFileName)
 	{
-		const auto srcPath = dirIt.next();
-		const auto rel     = srcDir.relativeFilePath(srcPath);
-		const auto dstPath = dstRoot.filePath(rel);
-		QDir().mkpath(dstPath);
-	}
+		const QDir srcDir(sourceRoot);
+		if (!srcDir.exists())
+			return;
 
-	QDirIterator fileIt(sourceRoot, QDir::Files, QDirIterator::Subdirectories);
-	while (fileIt.hasNext())
-	{
-		const auto srcPath = fileIt.next();
-		const auto rel     = srcDir.relativeFilePath(srcPath);
-		if (rel == binaryName)
-			continue;
+		QDirIterator dirIt(sourceRoot, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+		while (dirIt.hasNext())
+		{
+			const auto srcPath = dirIt.next();
+			const auto rel     = srcDir.relativeFilePath(srcPath);
+			const auto dstPath = dstRoot.filePath(rel);
+			QDir().mkpath(dstPath);
+		}
 
-		const QString dstPath = dstRoot.filePath(rel);
-		copySyncedFileWithPolicy(srcPath, rel, dstPath, targetHasLegacyPrefsDb, targetHasLegacyIni);
-	}
+		QDirIterator fileIt(sourceRoot, QDir::Files, QDirIterator::Subdirectories);
+		while (fileIt.hasNext())
+		{
+			const auto srcPath = fileIt.next();
+			const auto rel     = srcDir.relativeFilePath(srcPath);
+			if (!skipFileName.isEmpty() && rel == skipFileName)
+				continue;
+
+			const QString dstPath = dstRoot.filePath(rel);
+			copySyncedFileWithPolicy(srcPath, rel, dstPath, targetHasLegacyPrefsDb, targetHasLegacyIni);
+		}
+	};
+
+	const QDir appDir(QCoreApplication::applicationDirPath());
+	const auto binaryName = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
+	syncTree(QDir::cleanPath(appDir.filePath(QStringLiteral("../Resources/payload"))), QString());
+	syncTree(QDir::cleanPath(appDir.filePath(QStringLiteral("../PlugIns/lua"))), QString());
+	// Legacy fallback for older bundles that placed payload files beside the executable in Contents/MacOS.
+	syncTree(appDir.absolutePath(), binaryName);
 #endif
 }
 

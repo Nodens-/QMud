@@ -130,6 +130,8 @@ APP_STAGE_DIR="$BUILD_DIR/macapp-out/QMud.app"
 APP_MACOS_DIR="$APP_STAGE_DIR/Contents/MacOS"
 APP_FRAMEWORKS_DIR="$APP_STAGE_DIR/Contents/Frameworks"
 APP_PLUGINS_DIR="$APP_STAGE_DIR/Contents/PlugIns"
+APP_PLUGINS_LUA_DIR="$APP_PLUGINS_DIR/lua"
+APP_RESOURCES_PAYLOAD_DIR="$APP_STAGE_DIR/Contents/Resources/payload"
 APP_TLS_DIR="$APP_PLUGINS_DIR/tls"
 
 copy_qt_framework() {
@@ -223,52 +225,64 @@ fi
 cp "$QMUD_MAC_DOCKER_LUA_PREFIX/lib/liblua.5.4.dylib" "$APP_FRAMEWORKS_DIR/"
 ln -sf liblua.5.4.dylib "$APP_FRAMEWORKS_DIR/liblua.dylib"
 
-mkdir -p "$APP_MACOS_DIR/socket" "$APP_MACOS_DIR/mime" "$APP_MACOS_DIR/ssl" "$APP_MACOS_DIR/lua/json" "$APP_MACOS_DIR/lua/ssl"
 mkdir -p \
-  "$APP_MACOS_DIR/lua/native/linux-x86_64" \
-  "$APP_MACOS_DIR/lua/native/macos-universal" \
-  "$APP_MACOS_DIR/lua/native/macos-arm64" \
-  "$APP_MACOS_DIR/lua/native/macos-x86_64" \
-  "$APP_MACOS_DIR/lua/native/windows-x86_64"
-cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/socket/core.so" "$APP_MACOS_DIR/socket/core.so"
-cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/mime/core.so" "$APP_MACOS_DIR/mime/core.so"
+  "$APP_PLUGINS_LUA_DIR/socket" \
+  "$APP_PLUGINS_LUA_DIR/mime" \
+  "$APP_PLUGINS_LUA_DIR/ssl" \
+  "$APP_PLUGINS_LUA_DIR/lua/ssl" \
+  "$APP_RESOURCES_PAYLOAD_DIR/socket" \
+  "$APP_RESOURCES_PAYLOAD_DIR/mime" \
+  "$APP_RESOURCES_PAYLOAD_DIR/ssl" \
+  "$APP_RESOURCES_PAYLOAD_DIR/lua/json" \
+  "$APP_RESOURCES_PAYLOAD_DIR/lua/ssl"
+mkdir -p \
+  "$APP_RESOURCES_PAYLOAD_DIR/lua/native/linux-x86_64" \
+  "$APP_RESOURCES_PAYLOAD_DIR/lua/native/macos-universal" \
+  "$APP_RESOURCES_PAYLOAD_DIR/lua/native/macos-arm64" \
+  "$APP_RESOURCES_PAYLOAD_DIR/lua/native/macos-x86_64" \
+  "$APP_RESOURCES_PAYLOAD_DIR/lua/native/windows-x86_64"
+cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/socket/core.so" "$APP_PLUGINS_LUA_DIR/socket/core.so"
+cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/mime/core.so" "$APP_PLUGINS_LUA_DIR/mime/core.so"
 if [ ! -f "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl/core.so" ]; then
   echo "Error: expected LuaSec core module at $QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl/core.so, but it was not found." >&2
   exit 1
 fi
-cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl/core.so" "$APP_MACOS_DIR/ssl/core.so"
-cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl/core.so" "$APP_MACOS_DIR/lua/ssl/core.so"
+cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl/core.so" "$APP_PLUGINS_LUA_DIR/ssl/core.so"
+cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl/core.so" "$APP_PLUGINS_LUA_DIR/lua/ssl/core.so"
 
 if [ -f "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/lpeg.so" ]; then
-  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/lpeg.so" "$APP_MACOS_DIR/lua/lpeg.so"
+  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/lpeg.so" "$APP_PLUGINS_LUA_DIR/lua/lpeg.so"
 fi
 if [ -f "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/re.lua" ]; then
-  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/re.lua" "$APP_MACOS_DIR/lua/re.lua"
+  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/re.lua" "$APP_RESOURCES_PAYLOAD_DIR/lua/re.lua"
 fi
 if [ -f "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/socket.lua" ]; then
-  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/socket.lua" "$APP_MACOS_DIR/lua/socket.lua"
+  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/socket.lua" "$APP_RESOURCES_PAYLOAD_DIR/lua/socket.lua"
 fi
 if [ -f "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/mime.lua" ]; then
-  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/mime.lua" "$APP_MACOS_DIR/lua/mime.lua"
+  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/mime.lua" "$APP_RESOURCES_PAYLOAD_DIR/lua/mime.lua"
 fi
 if [ -f "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ltn12.lua" ]; then
-  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ltn12.lua" "$APP_MACOS_DIR/lua/ltn12.lua"
+  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ltn12.lua" "$APP_RESOURCES_PAYLOAD_DIR/lua/ltn12.lua"
 fi
 if [ -f "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl.lua" ]; then
-  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl.lua" "$APP_MACOS_DIR/lua/ssl.lua"
+  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl.lua" "$APP_RESOURCES_PAYLOAD_DIR/lua/ssl.lua"
 else
   echo "Error: expected LuaSec top-level module ssl.lua at $QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl.lua, but it was not found." >&2
   exit 1
 fi
 if [ -f "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/json.lua" ]; then
-  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/json.lua" "$APP_MACOS_DIR/lua/json.lua"
+  cp "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/json.lua" "$APP_RESOURCES_PAYLOAD_DIR/lua/json.lua"
 fi
 if [ -d "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/json" ]; then
-  cp -R "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/json/." "$APP_MACOS_DIR/lua/json/"
+  cp -R "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/json/." "$APP_RESOURCES_PAYLOAD_DIR/lua/json/"
+fi
+if [ -d "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/socket" ]; then
+  rsync -a --exclude='*.so' --exclude='*.dylib' "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/socket/" "$APP_RESOURCES_PAYLOAD_DIR/socket/"
 fi
 if [ -d "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl" ]; then
-  cp -R "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl/." "$APP_MACOS_DIR/ssl/"
-  cp -R "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl/." "$APP_MACOS_DIR/lua/ssl/"
+  rsync -a --exclude='*.so' --exclude='*.dylib' "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl/" "$APP_RESOURCES_PAYLOAD_DIR/ssl/"
+  rsync -a --exclude='*.so' --exclude='*.dylib' "$QMUD_MAC_DOCKER_LUA_MODULES_PREFIX/ssl/" "$APP_RESOURCES_PAYLOAD_DIR/lua/ssl/"
 fi
 
 sh "$PROJECT_DIR/tools/scripts/mac_validate_qt_frameworks.sh" "$APP_STAGE_DIR"
