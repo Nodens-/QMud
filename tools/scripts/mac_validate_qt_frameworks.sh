@@ -14,6 +14,7 @@ APP_CONTENTS_DIR="$APP_STAGE_DIR/Contents"
 APP_MACOS_DIR="$APP_CONTENTS_DIR/MacOS"
 APP_FRAMEWORKS_DIR="$APP_CONTENTS_DIR/Frameworks"
 APP_PLUGINS_DIR="$APP_CONTENTS_DIR/PlugIns"
+APP_RESOURCES_PAYLOAD_DIR="$APP_CONTENTS_DIR/Resources/payload"
 
 if [ ! -d "$APP_STAGE_DIR" ]; then
   echo "Error: macOS app bundle is missing at $APP_STAGE_DIR." >&2
@@ -175,3 +176,26 @@ if [ -s "$MISSING_REPORT" ]; then
   sort -u "$MISSING_REPORT" >&2
   exit 1
 fi
+
+EXTRA_MACOS_ENTRIES=$(find "$APP_MACOS_DIR" -mindepth 1 ! -path "$APP_MACOS_DIR/QMud" 2>/dev/null || true)
+if [ -n "$EXTRA_MACOS_ENTRIES" ]; then
+  echo "Error: Contents/MacOS must contain only the QMud executable for notarization, found:" >&2
+  printf '%s\n' "$EXTRA_MACOS_ENTRIES" >&2
+  exit 1
+fi
+
+if [ -d "$APP_RESOURCES_PAYLOAD_DIR" ]; then
+  MISPLACED_BINARIES=$(find "$APP_RESOURCES_PAYLOAD_DIR" -type f \( -name '*.so' -o -name '*.dylib' \) 2>/dev/null || true)
+  if [ -n "$MISPLACED_BINARIES" ]; then
+    echo "Error: Contents/Resources/payload must not contain Mach-O binaries (*.so/*.dylib), found:" >&2
+    printf '%s\n' "$MISPLACED_BINARIES" >&2
+    exit 1
+  fi
+fi
+
+for lua_module in socket/core.so mime/core.so ssl/core.so; do
+  if [ ! -f "$APP_PLUGINS_DIR/lua/$lua_module" ]; then
+    echo "Error: expected Lua C module at $APP_PLUGINS_DIR/lua/$lua_module." >&2
+    exit 1
+  fi
+done

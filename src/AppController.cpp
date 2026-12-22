@@ -3943,11 +3943,9 @@ void AppController::syncAppImageSkeleton(const QString &startupDir)
 	Q_UNUSED(copiedFiles);
 }
 
-void AppController::syncMacBundlePayload(const QString &startupDir)
+void AppController::syncMacBundlePayloadFromAppDir(const QString &appDirPath, const QString &binaryName,
+                                                   const QString &startupDir)
 {
-#ifndef Q_OS_MACOS
-	Q_UNUSED(startupDir);
-#else
 	const QDir dstRoot(startupDir);
 	if (!dstRoot.exists() && !QDir().mkpath(startupDir))
 		return;
@@ -3984,12 +3982,20 @@ void AppController::syncMacBundlePayload(const QString &startupDir)
 		}
 	};
 
-	const QDir appDir(QCoreApplication::applicationDirPath());
-	const auto binaryName = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
+	const QDir appDir(appDirPath);
 	syncTree(QDir::cleanPath(appDir.filePath(QStringLiteral("../Resources/payload"))), QString());
 	syncTree(QDir::cleanPath(appDir.filePath(QStringLiteral("../PlugIns/lua"))), QString());
 	// Legacy fallback for older bundles that placed payload files beside the executable in Contents/MacOS.
 	syncTree(appDir.absolutePath(), binaryName);
+}
+
+void AppController::syncMacBundlePayload(const QString &startupDir)
+{
+#ifndef Q_OS_MACOS
+	Q_UNUSED(startupDir);
+#else
+	syncMacBundlePayloadFromAppDir(QCoreApplication::applicationDirPath(),
+	                               QFileInfo(QCoreApplication::applicationFilePath()).fileName(), startupDir);
 #endif
 }
 

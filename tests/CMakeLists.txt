@@ -125,6 +125,14 @@ qmud_add_qtest(tst_PluginPathUtils
         LABELS
         unit)
 
+qmud_add_qtest(tst_MacBundlePayloadSync
+        SOURCES
+        unit/tst_MacBundlePayloadSync.cpp
+        LIBRARIES
+        Qt6::Widgets
+        LABELS
+        unit)
+
 qmud_add_qtest(tst_FileAssociations
         SOURCES
         unit/tst_FileAssociations.cpp

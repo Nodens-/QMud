@@ -528,6 +528,15 @@ class AppController : public QObject
 		 * @return `true` when Lua translation support is active.
 		 */
 		[[nodiscard]] bool isTranslatorLuaAvailable() const;
+		/**
+		 * @brief Synchronizes macOS bundle payload trees from an app executable directory into a startup
+		 * directory.
+		 * @param appDirPath Bundle `Contents/MacOS` directory path.
+		 * @param binaryName Main executable filename to skip during legacy fallback sync.
+		 * @param startupDir Target user startup directory path.
+		 */
+		static void syncMacBundlePayloadFromAppDir(const QString &appDirPath, const QString &binaryName,
+		                                           const QString &startupDir);
 
 	public slots:
 		/**
