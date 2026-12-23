@@ -2892,6 +2892,7 @@ void MainWindow::updateActivityToolbarButtons()
 		refreshActionShortcutTooltip(action, action->objectName());
 		connect(action, &QAction::triggered, this, &MainWindow::onActionTriggered);
 		m_actions.insert(action->objectName(), action);
+		addAction(action);
 		m_activityToolbarWidget->addAction(action);
 		m_worldActions.push_back(action);
 	}
