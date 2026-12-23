@@ -280,6 +280,36 @@ namespace
 				firstChild->setRuntime(nullptr);
 				secondChild->setRuntime(nullptr);
 			}
+
+			void tabMovesFocusInsideDialogWithoutMainWindowHijack()
+			{
+				ActiveWorldHarness harness;
+				harness.frame.show();
+				QVERIFY(QTest::qWaitForWindowExposed(&harness.frame));
+
+				QAction *activateInput = harness.frame.actionForCommand(QStringLiteral("ActivateInputArea"));
+				QVERIFY(activateInput);
+
+				int activateTriggers = 0;
+				QObject::connect(activateInput, &QAction::triggered, &harness.frame,
+				                 [&activateTriggers] { ++activateTriggers; });
+
+				ImportXmlDialog dialog(&harness.app, &harness.frame);
+				dialog.show();
+				QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+				QCheckBox *generalBox  = findCheckBoxByText(dialog, QStringLiteral("General"));
+				QCheckBox *triggersBox = findCheckBoxByText(dialog, QStringLiteral("Triggers"));
+				QVERIFY(generalBox);
+				QVERIFY(triggersBox);
+				generalBox->setFocus(Qt::OtherFocusReason);
+				QTRY_VERIFY(generalBox->hasFocus());
+
+				QTest::keyClick(generalBox, Qt::Key_Tab);
+				QCOMPARE(activateTriggers, 0);
+				QTRY_VERIFY(triggersBox->hasFocus());
+				QCOMPARE(activateInput->shortcutContext(), Qt::WindowShortcut);
+			}
 			// NOLINTEND(readability-convert-member-functions-to-static)
 
 		private:

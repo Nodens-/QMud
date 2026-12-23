@@ -6,8 +6,14 @@
  * Role: QTest coverage for MainFrame Actions behavior.
  */
 
+#include "MainFrame.h"
 #include "MainFrameActionUtils.h"
+#include "WorldChildWindow.h"
+#include "WorldRuntime.h"
 
+#include <QDialog>
+#include <QLineEdit>
+#include <QToolBar>
 #include <QtTest/QTest>
 
 namespace
@@ -277,6 +283,126 @@ namespace
 				QCOMPARE(QMudMainFrameActionUtils::shouldResetBackgroundFlashLatch(previousFocused,
 				                                                                   currentFocused),
 				         expected);
+			}
+
+			void worldSlotShortcutsWorkWhenActivityToolbarIsDockedFloatingOrHidden()
+			{
+				MainWindow frame;
+				auto      *worldA   = new WorldChildWindow(QStringLiteral("WorldA"), &frame);
+				auto      *runtimeA = new WorldRuntime(worldA);
+				worldA->setRuntime(runtimeA);
+				auto *worldB   = new WorldChildWindow(QStringLiteral("WorldB"), &frame);
+				auto *runtimeB = new WorldRuntime(worldB);
+				worldB->setRuntime(runtimeB);
+				frame.addMdiSubWindow(worldA, true);
+				frame.addMdiSubWindow(worldB, true);
+				frame.updateActivityToolbarButtons();
+				frame.applyShortcutPreferences();
+				frame.show();
+				QVERIFY(QTest::qWaitForWindowExposed(&frame));
+
+				QToolBar *activityToolbar = frame.activityToolbar();
+				QVERIFY(activityToolbar);
+				QAction *world1 = frame.actionForCommand(QStringLiteral("World1"));
+				QAction *world2 = frame.actionForCommand(QStringLiteral("World2"));
+				QVERIFY(world1);
+				QVERIFY(world2);
+				QCOMPARE(world1->shortcutContext(), Qt::WindowShortcut);
+				QCOMPARE(world2->shortcutContext(), Qt::WindowShortcut);
+				QVERIFY(activityToolbar->actions().contains(world1));
+				QVERIFY(activityToolbar->actions().contains(world2));
+
+				QStringList triggered;
+				QObject::connect(&frame, &MainWindow::commandTriggered, &frame,
+				                 [&triggered](const QString &cmd) { triggered.push_back(cmd); });
+
+				auto verifySlotShortcutsInMainWindow = [&]()
+				{
+					triggered.clear();
+					frame.activateWindow();
+					frame.setFocus(Qt::OtherFocusReason);
+					QTRY_VERIFY(frame.hasFocus());
+
+					QTest::keyClick(&frame, Qt::Key_1, Qt::ControlModifier);
+					QTRY_COMPARE(triggered, QStringList{QStringLiteral("World1")});
+
+					triggered.clear();
+					QTest::keyClick(&frame, Qt::Key_2, Qt::ControlModifier);
+					QTRY_COMPARE(triggered, QStringList{QStringLiteral("World2")});
+				};
+
+				auto floatActivityToolbar = [&]()
+				{
+					frame.removeToolBar(activityToolbar);
+					activityToolbar->setFloatable(true);
+					activityToolbar->setMovable(true);
+					activityToolbar->setParent(&frame);
+					activityToolbar->setWindowFlags(Qt::Tool);
+					activityToolbar->show();
+					QVERIFY(QTest::qWaitForWindowExposed(activityToolbar));
+					QVERIFY(activityToolbar->isWindow());
+				};
+				auto dockActivityToolbar = [&]()
+				{
+					activityToolbar->setWindowFlags(Qt::Widget);
+					frame.addToolBar(Qt::TopToolBarArea, activityToolbar);
+					QVERIFY(!activityToolbar->isWindow());
+				};
+
+				// 1. Docked and visible inside MainWindow (must not be ambiguous).
+				QVERIFY(!activityToolbar->isWindow());
+				QVERIFY(activityToolbar->isVisible());
+				verifySlotShortcutsInMainWindow();
+
+				// 2. Detached / floating as a separate top-level window.
+				floatActivityToolbar();
+				verifySlotShortcutsInMainWindow();
+
+				// 3. Hidden Activity toolbar.
+				dockActivityToolbar();
+				activityToolbar->hide();
+				QTRY_VERIFY(!activityToolbar->isVisible());
+				verifySlotShortcutsInMainWindow();
+
+				QVERIFY(frame.actions().contains(world1));
+				QVERIFY(frame.actions().contains(world2));
+
+				// 4. Customized world-slot shortcut still works when floating and hidden.
+				activityToolbar->show();
+				floatActivityToolbar();
+				world1->setShortcuts({QKeySequence(QStringLiteral("Ctrl+Alt+F9"))});
+				triggered.clear();
+				frame.activateWindow();
+				frame.setFocus(Qt::OtherFocusReason);
+				QTRY_VERIFY(frame.hasFocus());
+				QTest::keyClick(&frame, Qt::Key_F9, Qt::ControlModifier | Qt::AltModifier);
+				QTRY_COMPARE(triggered, QStringList{QStringLiteral("World1")});
+
+				dockActivityToolbar();
+				activityToolbar->hide();
+				QTRY_VERIFY(!activityToolbar->isVisible());
+				triggered.clear();
+				frame.activateWindow();
+				frame.setFocus(Qt::OtherFocusReason);
+				QTRY_VERIFY(frame.hasFocus());
+				QTest::keyClick(&frame, Qt::Key_F9, Qt::ControlModifier | Qt::AltModifier);
+				QTRY_COMPARE(triggered, QStringList{QStringLiteral("World1")});
+
+				// 5. Separate non-modal dialog window is not hijacked by MainWindow world shortcuts.
+				QDialog dialog(&frame);
+				auto   *edit = new QLineEdit(&dialog);
+				dialog.show();
+				QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+				dialog.activateWindow();
+				edit->setFocus(Qt::OtherFocusReason);
+				QTRY_VERIFY(edit->hasFocus());
+				triggered.clear();
+				QTest::keyClick(edit, Qt::Key_2, Qt::ControlModifier);
+				QCoreApplication::processEvents();
+				QVERIFY(triggered.isEmpty());
+
+				worldA->setRuntime(nullptr);
+				worldB->setRuntime(nullptr);
 			}
 			// NOLINTEND(readability-convert-member-functions-to-static)
 	};
