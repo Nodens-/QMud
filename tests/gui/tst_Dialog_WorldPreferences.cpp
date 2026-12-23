@@ -7,8 +7,10 @@
  */
 
 #include "AppController.h"
+#include "MainFrame.h"
 #include "SoundEngine.h"
 #include "SoundEngineTestAccess.h"
+#include "WorldChildWindow.h"
 #include "WorldDocument.h"
 #include "WorldOptions.h"
 #include "WorldPreferencesRoutingUtils.h"
@@ -4660,6 +4662,89 @@ end
 				         "Expected scripting Note colour combo entries to carry foreground colours.");
 				QVERIFY2(sourceText.contains(QStringLiteral("Qt::BackgroundRole")),
 				         "Expected scripting Note colour combo entries to carry background colours.");
+			}
+
+			void tabMovesFocusInNonModalWorldPreferencesWithoutMainWindowHijack()
+			{
+				MainWindow frame;
+				auto      *child   = new WorldChildWindow(QStringLiteral("PrefsTabWorld"), &frame);
+				auto      *runtime = new WorldRuntime(child);
+				child->setRuntime(runtime);
+				frame.addMdiSubWindow(child, true);
+				frame.updateActivityToolbarButtons();
+				frame.applyShortcutPreferences();
+				frame.show();
+				QVERIFY(QTest::qWaitForWindowExposed(&frame));
+
+				QAction *activateInput = frame.actionForCommand(QStringLiteral("ActivateInputArea"));
+				QVERIFY(activateInput);
+
+				QAction *worldSlot1 = frame.actionForCommand(QStringLiteral("World1"));
+				QVERIFY(worldSlot1);
+
+				int activateTriggers = 0;
+				QObject::connect(activateInput, &QAction::triggered, &frame,
+				                 [&activateTriggers] { ++activateTriggers; });
+
+				// Positive control: Tab inside MainWindow still triggers ActivateInputArea.
+				frame.activateWindow();
+				frame.setFocus(Qt::OtherFocusReason);
+				QTRY_VERIFY(frame.hasFocus());
+				QTest::keyClick(&frame, Qt::Key_Tab);
+				QTRY_COMPARE(activateTriggers, 1);
+
+				WorldPreferencesDialog dialog(runtime, nullptr, &frame);
+				dialog.setInitialPage(WorldPreferencesDialog::PageGmcp);
+				dialog.show();
+				QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+				dialog.activateWindow();
+
+				auto *nativeCheck = dialog.findChild<QCheckBox *>(QStringLiteral("nativeGmcpCheckBox"));
+				QVERIFY(nativeCheck);
+				nativeCheck->setFocus(Qt::OtherFocusReason);
+				QTRY_VERIFY(nativeCheck->hasFocus());
+
+				QTest::keyClick(nativeCheck, Qt::Key_Tab);
+				QCOMPARE(activateTriggers, 1);
+				QTRY_VERIFY(QApplication::focusWidget() && QApplication::focusWidget() != nativeCheck &&
+				            dialog.isAncestorOf(QApplication::focusWidget()));
+				QCOMPARE(activateInput->shortcutContext(), Qt::WindowShortcut);
+				QCOMPARE(worldSlot1->shortcutContext(), Qt::WindowShortcut);
+
+				child->setRuntime(nullptr);
+			}
+
+			void tabMovesFocusInNonModalGmcpBrowserWithoutMainWindowHijack()
+			{
+				MainWindow frame;
+				frame.show();
+				QVERIFY(QTest::qWaitForWindowExposed(&frame));
+
+				QAction *activateInput = frame.actionForCommand(QStringLiteral("ActivateInputArea"));
+				QVERIFY(activateInput);
+
+				int activateTriggers = 0;
+				QObject::connect(activateInput, &QAction::triggered, &frame,
+				                 [&activateTriggers] { ++activateTriggers; });
+
+				WorldRuntime      runtime;
+				GmcpBrowserDialog browser(&runtime, &frame);
+				browser.setAttribute(Qt::WA_DeleteOnClose, false);
+				browser.show();
+				QVERIFY(QTest::qWaitForWindowExposed(&browser));
+				browser.activateWindow();
+
+				auto *filterEdit = browser.findChild<QLineEdit *>(QStringLiteral("gmcpFilter"));
+				auto *pauseCheck = browser.findChild<QCheckBox *>(QStringLiteral("gmcpPause"));
+				QVERIFY(filterEdit);
+				QVERIFY(pauseCheck);
+				filterEdit->setFocus(Qt::OtherFocusReason);
+				QTRY_VERIFY(filterEdit->hasFocus());
+
+				QTest::keyClick(filterEdit, Qt::Key_Tab);
+				QCOMPARE(activateTriggers, 0);
+				QTRY_VERIFY(pauseCheck->hasFocus());
+				QCOMPARE(activateInput->shortcutContext(), Qt::WindowShortcut);
 			}
 	};
 } // namespace

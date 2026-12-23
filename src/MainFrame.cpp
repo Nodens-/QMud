@@ -342,7 +342,7 @@ void MainWindow::applyActionShortcutPreferences()
 		if (!QMudShortcutPreferenceUtils::definitionForId(id))
 			continue;
 		action->setShortcuts(effectiveActionShortcuts(id));
-		action->setShortcutContext(Qt::ApplicationShortcut);
+		action->setShortcutContext(Qt::WindowShortcut);
 		refreshActionShortcutTooltip(action, id);
 	}
 }
@@ -407,7 +407,7 @@ QAction *MainWindow::addActionToMenu(QMenu *menu, const QString &cmdName, const 
 	}
 	if (!resolvedShortcuts.isEmpty())
 		a->setShortcuts(resolvedShortcuts);
-	a->setShortcutContext(Qt::ApplicationShortcut);
+	a->setShortcutContext(Qt::WindowShortcut);
 	a->setMenuRole(QMudMainFrameActionUtils::menuRoleForCommand(cmdName));
 	a->setObjectName(cmdName); // preserve original command-name for lookup
 	a->setIconVisibleInMenu(false);
@@ -2888,7 +2888,7 @@ void MainWindow::updateActivityToolbarButtons()
 		const QString tooltip = QStringLiteral("Activates world #%1").arg(slot);
 		action->setProperty("qmudShortcutTooltipBase", tooltip);
 		action->setShortcuts(effectiveActionShortcuts(action->objectName()));
-		action->setShortcutContext(Qt::ApplicationShortcut);
+		action->setShortcutContext(Qt::WindowShortcut);
 		refreshActionShortcutTooltip(action, action->objectName());
 		connect(action, &QAction::triggered, this, &MainWindow::onActionTriggered);
 		m_actions.insert(action->objectName(), action);
