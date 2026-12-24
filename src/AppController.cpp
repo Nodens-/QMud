@@ -8373,6 +8373,12 @@ void AppController::finalizeStartupIfReady()
 	m_startupFirstTime           = false;
 	m_startupNeedsUpgradeWelcome = false;
 	enableFileAssociationDispatch();
+
+	if (m_mainWindow && m_mainWindow->isVisible() && !QApplication::activeModalWidget())
+	{
+		m_mainWindow->raise();
+		m_mainWindow->activateWindow();
+	}
 }
 
 void AppController::enableFileAssociationDispatch()
@@ -8475,13 +8481,13 @@ void AppController::showSplashScreen()
 
 void AppController::hideSplashScreen()
 {
-	if (m_splash)
+	if (!m_splash)
+		return;
+
+	m_deferMainWindowShowUntilSplash = false;
+	if (m_mainWindow)
 	{
-		m_splash->finish(m_mainWindow);
-		delete m_splash;
-		m_splash                         = nullptr;
-		m_deferMainWindowShowUntilSplash = false;
-		if (m_mainWindow && !m_mainWindow->isVisible())
+		if (!m_mainWindow->isVisible())
 		{
 			if (m_showMainWindowMaximizedAfterSplash)
 			{
@@ -8492,7 +8498,19 @@ void AppController::hideSplashScreen()
 				m_mainWindow->show();
 			}
 		}
-		m_showMainWindowMaximizedAfterSplash = false;
+		m_mainWindow->raise();
+		m_mainWindow->activateWindow();
+	}
+	m_showMainWindowMaximizedAfterSplash = false;
+
+	m_splash->finish(m_mainWindow);
+	delete m_splash;
+	m_splash = nullptr;
+
+	if (m_mainWindow && m_mainWindow->isVisible() && !QApplication::activeModalWidget())
+	{
+		m_mainWindow->raise();
+		m_mainWindow->activateWindow();
 	}
 }
 
