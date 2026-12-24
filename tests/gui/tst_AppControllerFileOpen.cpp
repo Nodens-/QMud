@@ -22,6 +22,7 @@
 #include <QScopeGuard>
 // ReSharper disable once CppUnusedIncludeDirective
 #include <QSettings>
+#include <QSplashScreen>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 // ReSharper disable once CppUnusedIncludeDirective
@@ -83,6 +84,8 @@ class tst_AppControllerFileOpen final : public QObject
 		static void automaticAndProgrammaticOpensPreserveRecentFiles();
 		/** @brief Verifies execution and per-open overrides block only preference-driven automatic connection. */
 		static void autoConnectOverridesPreservePreference();
+		/** @brief Verifies splash dismissal shows the main window before closing the splash screen. */
+		static void hideSplashScreenShowsMainWindowBeforeClosingSplash();
 };
 
 bool tst_AppControllerFileOpen::writeFile(const QString &path, const QByteArray &contents)
@@ -437,6 +440,82 @@ void tst_AppControllerFileOpen::autoConnectOverridesPreservePreference()
 	QVERIFY(!runtime.isConnecting());
 	QVERIFY(!runtime.isConnected());
 	QCOMPARE(controller.getGlobalOption(QStringLiteral("AutoConnectWorlds")).toInt(), 1);
+}
+
+void tst_AppControllerFileOpen::hideSplashScreenShowsMainWindowBeforeClosingSplash()
+{
+	struct SplashCloseObserver final : QObject
+	{
+			MainWindow *mainWindow{nullptr};
+			bool       *visibleAtClose{nullptr};
+			bool       *maximizedAtClose{nullptr};
+
+			bool        eventFilter(QObject *watched, QEvent *event) override
+			{
+				Q_UNUSED(watched);
+				if (event && (event->type() == QEvent::Close || event->type() == QEvent::Hide) &&
+				    mainWindow && visibleAtClose && !*visibleAtClose)
+				{
+					*visibleAtClose = mainWindow->isVisible();
+					if (maximizedAtClose)
+						*maximizedAtClose = mainWindow->isMaximized();
+				}
+				return false;
+			}
+	};
+
+	// Normal deferred show.
+	{
+		AppController controller;
+		MainWindow    window;
+		controller.setMainWindow(&window);
+
+		QVERIFY(!window.isVisible());
+		controller.showSplashScreen();
+		QVERIFY(controller.m_splash != nullptr);
+		QVERIFY(controller.m_deferMainWindowShowUntilSplash);
+		QVERIFY(!window.isVisible());
+
+		bool                mainWindowVisibleWhenSplashClosed = false;
+		SplashCloseObserver observer;
+		observer.mainWindow     = &window;
+		observer.visibleAtClose = &mainWindowVisibleWhenSplashClosed;
+		controller.m_splash->installEventFilter(&observer);
+
+		controller.hideSplashScreen();
+		QVERIFY(controller.m_splash == nullptr);
+		QVERIFY(!controller.m_deferMainWindowShowUntilSplash);
+		QVERIFY(window.isVisible());
+		QVERIFY(mainWindowVisibleWhenSplashClosed);
+	}
+
+	// Maximized deferred show.
+	{
+		AppController controller;
+		MainWindow    window;
+		controller.setMainWindow(&window);
+
+		controller.showSplashScreen();
+		QVERIFY(controller.m_splash != nullptr);
+		controller.m_showMainWindowMaximizedAfterSplash = true;
+
+		bool                mainWindowVisibleWhenSplashClosed   = false;
+		bool                mainWindowMaximizedWhenSplashClosed = false;
+		SplashCloseObserver observer;
+		observer.mainWindow       = &window;
+		observer.visibleAtClose   = &mainWindowVisibleWhenSplashClosed;
+		observer.maximizedAtClose = &mainWindowMaximizedWhenSplashClosed;
+		controller.m_splash->installEventFilter(&observer);
+
+		controller.hideSplashScreen();
+		QVERIFY(controller.m_splash == nullptr);
+		QVERIFY(!controller.m_deferMainWindowShowUntilSplash);
+		QVERIFY(!controller.m_showMainWindowMaximizedAfterSplash);
+		QVERIFY(window.isVisible());
+		QVERIFY(window.isMaximized());
+		QVERIFY(mainWindowVisibleWhenSplashClosed);
+		QVERIFY(mainWindowMaximizedWhenSplashClosed);
+	}
 }
 
 QTEST_MAIN(tst_AppControllerFileOpen)
