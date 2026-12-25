@@ -83,6 +83,8 @@ class tst_AppControllerFileOpen final : public QObject
 		static void automaticAndProgrammaticOpensPreserveRecentFiles();
 		/** @brief Verifies execution and per-open overrides block only preference-driven automatic connection. */
 		static void autoConnectOverridesPreservePreference();
+		/** @brief Verifies saved world geometry cannot leave a maximized tab larger or smaller than the MDI area. */
+		static void savedPlacementKeepsMaximizedWorldsFillingMdiArea();
 };
 
 bool tst_AppControllerFileOpen::writeFile(const QString &path, const QByteArray &contents)
@@ -437,6 +439,49 @@ void tst_AppControllerFileOpen::autoConnectOverridesPreservePreference()
 	QVERIFY(!runtime.isConnecting());
 	QVERIFY(!runtime.isConnected());
 	QCOMPARE(controller.getGlobalOption(QStringLiteral("AutoConnectWorlds")).toInt(), 1);
+}
+
+void tst_AppControllerFileOpen::savedPlacementKeepsMaximizedWorldsFillingMdiArea()
+{
+	AppController controller;
+	MainWindow    window;
+	controller.setMainWindow(&window);
+	const bool databaseReady     = disableStartupTip(controller);
+	const auto releaseConnection = qScopeGuard([&controller] { releasePreferencesConnection(controller); });
+	QVERIFY(databaseReady);
+	{
+		QSqlQuery query(controller.m_db);
+		QVERIFY(
+		    query.exec(QStringLiteral("CREATE TABLE worlds (name TEXT PRIMARY KEY, value TEXT NOT NULL)")));
+		QVERIFY(query.exec(QStringLiteral("INSERT INTO worlds (name, value) VALUES "
+		                                  "('Wide World Position:wp.left', '0'), "
+		                                  "('Wide World Position:wp.top', '0'), "
+		                                  "('Wide World Position:wp.right', '1576'), "
+		                                  "('Wide World Position:wp.bottom', '300'), "
+		                                  "('Wide World Position:wp.showCmd', '3')")));
+	}
+
+	window.setWindowTabsStyle(1);
+	window.resize(700, 600);
+	window.show();
+	QCoreApplication::processEvents();
+	const auto *mdiArea = window.findChild<QMdiArea *>();
+	QVERIFY(mdiArea);
+
+	auto *first = new WorldChildWindow(QStringLiteral("Wide"));
+	window.addMdiSubWindow(first, true);
+	controller.restoreWorldWindowPlacement(QStringLiteral("Wide"), first);
+	QCoreApplication::processEvents();
+	QVERIFY(first->isMaximized());
+	QCOMPARE(first->size(), mdiArea->viewport()->size());
+
+	auto *background = new WorldChildWindow(QStringLiteral("Wide"));
+	window.addMdiSubWindow(background, false);
+	controller.restoreWorldWindowPlacement(QStringLiteral("Wide"), background);
+	QCoreApplication::processEvents();
+	QVERIFY(background->isMaximized());
+	QCOMPARE(background->size(), mdiArea->viewport()->size());
+	QCOMPARE(mdiArea->activeSubWindow(), first);
 }
 
 QTEST_MAIN(tst_AppControllerFileOpen)
