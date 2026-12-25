@@ -1458,30 +1458,27 @@ if (QMUD_BUILD_NATIVE)
 
             if (QMUD_MACAPP_STAGEABLE AND EXISTS "${SKELETON_SRC}")
                 add_custom_command(TARGET MacApp POST_BUILD
-                        COMMAND ${CMAKE_COMMAND} -E make_directory "${QMUD_MACAPP_STAGE_DIR}/Contents/MacOS"
+                        COMMAND ${CMAKE_COMMAND} -E make_directory "${QMUD_MACAPP_STAGE_DIR}/Contents/Resources/payload"
+                        COMMAND ${CMAKE_COMMAND} -E make_directory "${QMUD_MACAPP_STAGE_DIR}/Contents/PlugIns/lua"
                         COMMAND ${CMAKE_COMMAND} -E copy_directory
                         "$<SHELL_PATH:${SKELETON_SRC}>"
-                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/MacOS>"
-                        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                        "$<SHELL_PATH:${CMAKE_CURRENT_BINARY_DIR}/lua>"
-                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/MacOS/lua>"
-                        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                        "$<SHELL_PATH:${CMAKE_CURRENT_BINARY_DIR}/socket>"
-                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/MacOS/socket>"
-                        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                        "$<SHELL_PATH:${CMAKE_CURRENT_BINARY_DIR}/mime>"
-                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/MacOS/mime>"
+                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/Resources/payload>"
+                        COMMAND /bin/sh
+                        "$<SHELL_PATH:${CMAKE_CURRENT_SOURCE_DIR}/tools/scripts/mac_stage_lua_modules.sh>"
+                        "$<SHELL_PATH:${CMAKE_CURRENT_BINARY_DIR}>"
+                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/Resources/payload>"
+                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/PlugIns/lua>"
                         COMMAND ${CMAKE_COMMAND} -E make_directory
-                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/MacOS/lua/native/linux-x86_64>"
+                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/Resources/payload/lua/native/linux-x86_64>"
                         COMMAND ${CMAKE_COMMAND} -E make_directory
-                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/MacOS/lua/native/macos-universal>"
+                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/Resources/payload/lua/native/macos-universal>"
                         COMMAND ${CMAKE_COMMAND} -E make_directory
-                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/MacOS/lua/native/macos-arm64>"
+                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/Resources/payload/lua/native/macos-arm64>"
                         COMMAND ${CMAKE_COMMAND} -E make_directory
-                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/MacOS/lua/native/macos-x86_64>"
+                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/Resources/payload/lua/native/macos-x86_64>"
                         COMMAND ${CMAKE_COMMAND} -E make_directory
-                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/MacOS/lua/native/windows-x86_64>"
-                        COMMENT "Copying skeleton into QMud.app resources"
+                        "$<SHELL_PATH:${QMUD_MACAPP_STAGE_DIR}/Contents/Resources/payload/lua/native/windows-x86_64>"
+                        COMMENT "Copying skeleton into QMud.app Contents/Resources/payload"
                 )
             endif ()
         endif ()
