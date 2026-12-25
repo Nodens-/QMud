@@ -3434,7 +3434,8 @@ void AppController::restoreWorldWindowPlacement(const QString &worldName, QMdiSu
 	const auto showCmd = dbGetInt(QStringLiteral("worlds"), keyBase + QStringLiteral(":wp.showCmd"), 1);
 
 	const auto width = right - left;
-	if (const auto height = bottom - top; width > 0 && height > 0)
+	// Resizing an already-maximized subwindow sticks, because a later showMaximized() is a no-op.
+	if (const auto height = bottom - top; width > 0 && height > 0 && !window->isMaximized())
 		window->setGeometry(QRect(left, top, width, height));
 
 	if ((m_mainWindow && m_mainWindow->isTabbedWindowPresentationActive()) || showCmd == 3)
