@@ -18295,9 +18295,9 @@ bool WorldView::eventFilter(QObject *watched, QEvent *event)
 	if (isOutputWidget && event->type() == QEvent::ShortcutOverride)
 	{
 		if (const auto *keyEvent = dynamic_cast<QKeyEvent *>(event);
-		    keyEvent && (hasWorldAcceleratorBinding(keyEvent) || hasCommandOptionShortcut(keyEvent) ||
-		                 hasCommandHistoryShortcut(keyEvent) || hasOutputNavigationShortcut(keyEvent) ||
-		                 outputReviewAction(keyEvent)))
+		    keyEvent && (hasWorldAcceleratorBinding(keyEvent) || isCtrlKeypadDigit(keyEvent) ||
+		                 hasCommandOptionShortcut(keyEvent) || hasCommandHistoryShortcut(keyEvent) ||
+		                 hasOutputNavigationShortcut(keyEvent) || outputReviewAction(keyEvent)))
 		{
 			event->accept();
 			return true;
@@ -19315,6 +19315,33 @@ bool WorldView::hasWorldAcceleratorBinding(const QKeyEvent *event) const
 	return findAcceleratorCommandForEvent(m_runtime, event, keypad) >= 0;
 }
 
+bool WorldView::isWorldKeypadEnabled() const
+{
+	if (!m_runtime)
+		return false;
+	const QString enabled = m_runtime->worldAttributes().value(QStringLiteral("keypad_enable"));
+	return enabled == QStringLiteral("1") || enabled.compare(QStringLiteral("y"), Qt::CaseInsensitive) == 0 ||
+	       enabled.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
+}
+
+bool WorldView::isCtrlKeypadDigit(const QKeyEvent *event)
+{
+	if (!event || event->key() < Qt::Key_0 || event->key() > Qt::Key_9)
+		return false;
+	const Qt::KeyboardModifiers mods = event->modifiers();
+	if ((mods & Qt::ControlModifier) == 0 || (mods & (Qt::AltModifier | Qt::MetaModifier)) != 0)
+		return false;
+	if ((mods & Qt::KeypadModifier) != 0)
+		return true;
+#ifdef Q_OS_WIN
+	// Auto-repeats can arrive without Qt::KeypadModifier (see keypadRepeatFallback in
+	// handleWorldHotkey); the native virtual key still identifies the numpad digit.
+	return windowsNumpadDigitVirtualKey(event->nativeVirtualKey());
+#else
+	return false;
+#endif
+}
+
 bool WorldView::hasCommandOptionShortcut(const QKeyEvent *event) const
 {
 	if (!m_commandInteractionEnabled || !event)
@@ -19530,12 +19557,7 @@ bool WorldView::handleWorldHotkey(QKeyEvent *event)
 	// 2) World keypad mapping from world properties.
 	if (keypad)
 	{
-		const QMap<QString, QString> &attrs   = m_runtime->worldAttributes();
-		const QString                 enabled = attrs.value(QStringLiteral("keypad_enable"));
-		const bool keypadEnabled = (enabled == QStringLiteral("1") ||
-		                            enabled.compare(QStringLiteral("y"), Qt::CaseInsensitive) == 0 ||
-		                            enabled.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0);
-		if (keypadEnabled)
+		if (isWorldKeypadEnabled())
 		{
 			QString token;
 			switch (event->key())
@@ -19591,6 +19613,19 @@ bool WorldView::handleWorldHotkey(QKeyEvent *event)
 			}
 			if (!token.isEmpty() && !hasMeta && !hasAlt && !hasShift)
 			{
+				const auto sendKeypadText = [&](const QString &text)
+				{
+					m_runtime->setCurrentActionSource(WorldRuntime::eUserKeypad);
+					if (!isRepeat)
+					{
+						m_keypadRepeatArmed = true;
+						m_keypadRepeatQtKey = event->key();
+						m_keypadRepeatCtrl  = hasCtrl;
+					}
+					emit sendText(text);
+					event->accept();
+				};
+
 				QString keyName = hasCtrl ? QStringLiteral("Ctrl+%1").arg(token) : token;
 				const QList<WorldRuntime::Keypad> &entries = m_runtime->keypadEntries();
 				for (const WorldRuntime::Keypad &entry : entries)
@@ -19614,19 +19649,18 @@ bool WorldView::handleWorldHotkey(QKeyEvent *event)
 						send = normalized;
 						if (!send.isEmpty())
 						{
-							m_runtime->setCurrentActionSource(WorldRuntime::eUserKeypad);
-							if (!isRepeat)
-							{
-								m_keypadRepeatArmed = true;
-								m_keypadRepeatQtKey = event->key();
-								m_keypadRepeatCtrl  = hasCtrl;
-							}
-							emit sendText(send);
-							event->accept();
+							sendKeypadText(send);
 							return true;
 						}
 						break;
 					}
+				}
+
+				// MUSHclient sends a blank line for a Ctrl+keypad digit with no entry.
+				if (isCtrlKeypadDigit(event))
+				{
+					sendKeypadText(QString());
+					return true;
 				}
 			}
 		}
@@ -20265,6 +20299,21 @@ void InputTextEdit::keyPressEvent(QKeyEvent *event)
 		}
 	}
 
+	// With the world keypad off, a Ctrl+keypad digit types the digit, as in MUSHclient. With it on,
+	// handleWorldHotkey has already sent it; anything left over must not be typed.
+	if (WorldView::isCtrlKeypadDigit(event))
+	{
+		if (m_view && !m_view->isWorldKeypadEnabled())
+		{
+			QKeyEvent digit(QEvent::KeyPress, event->key(), Qt::NoModifier,
+			                QString(QChar(u'0' + event->key() - Qt::Key_0)), event->isAutoRepeat());
+			QPlainTextEdit::keyPressEvent(&digit);
+			m_view->requestInputViewportSync();
+		}
+		event->accept();
+		return;
+	}
+
 	QPlainTextEdit::keyPressEvent(event);
 	if (m_view)
 		m_view->requestInputViewportSync();
@@ -20327,9 +20376,12 @@ bool InputTextEdit::event(QEvent *event)
 				event->accept();
 				return true;
 			}
+			// Qt retries an unmatched keypad key without Qt::KeypadModifier, so Ctrl+Numpad2 would
+			// fire the Ctrl+2 "Select World 2" shortcut; claim it for the world keypad instead.
 			if (isPasteShortcut || isPlainTab || isAllTypingOutputNavigationShortcut ||
-			    m_view->hasWorldAcceleratorBinding(keyEvent) || m_view->hasCommandOptionShortcut(keyEvent) ||
-			    m_view->hasCommandHistoryShortcut(keyEvent) || m_view->outputReviewAction(keyEvent))
+			    m_view->hasWorldAcceleratorBinding(keyEvent) || WorldView::isCtrlKeypadDigit(keyEvent) ||
+			    m_view->hasCommandOptionShortcut(keyEvent) || m_view->hasCommandHistoryShortcut(keyEvent) ||
+			    m_view->outputReviewAction(keyEvent))
 			{
 				event->accept();
 				return true;

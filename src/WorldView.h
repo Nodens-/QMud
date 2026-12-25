@@ -511,6 +511,20 @@ class WorldView : public QWidget
 		 */
 		[[nodiscard]] bool hasWorldAcceleratorBinding(const QKeyEvent *event) const;
 		/**
+		 * @brief Returns whether the world's `keypad_enable` option is on.
+		 * @return `true` when keypad keys send the world's keypad entries.
+		 */
+		[[nodiscard]] bool        isWorldKeypadEnabled() const;
+		/**
+		 * @brief Returns whether a key event is Ctrl plus a numeric-keypad digit.
+		 *
+		 * These keys belong to the world keypad (MUSHclient's Ctrl+0..Ctrl+9 entries), not to the
+		 * Ctrl+digit "Select World" shortcuts that Qt would otherwise match them against.
+		 * @param event Key event to inspect.
+		 * @return `true` when the key is Ctrl (no Alt or Meta) plus a keypad digit.
+		 */
+		[[nodiscard]] static bool isCtrlKeypadDigit(const QKeyEvent *event);
+		/**
 		 * @brief Returns whether a key event is claimed by command option settings.
 		 * @param event Key event to inspect.
 		 * @return `true` when a command option shortcut should preempt Qt shortcuts.
