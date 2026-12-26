@@ -8638,6 +8638,244 @@ end
 			resetTestState();
 		}
 
+		void ctrlKeypadDigitUsesWorldKeypadInsteadOfCtrlDigitShortcut()
+		{
+			resetTestState();
+			const ScopedTestStateReset cleanup;
+
+			{
+				// A bare view (no WorldChildWindow), so sendText is only observed, never sent to a world.
+				WorldRuntime *const runtime = runtimeForTest();
+				WorldView           view;
+				view.resize(900, 640);
+				view.show();
+				setTestRuntimeObserver(view, runtime);
+				view.applyRuntimeSettings();
+				QCoreApplication::processEvents();
+
+				QPlainTextEdit *input = view.inputEditor();
+				QVERIFY(input);
+				input->setFocus(Qt::OtherFocusReason);
+				QTRY_VERIFY(input->hasFocus());
+
+				setTestWorldAttribute(QStringLiteral("keypad_enable"), QStringLiteral("1"));
+				WorldRuntime::Keypad ctrlTwo;
+				ctrlTwo.attributes.insert(QStringLiteral("name"), QStringLiteral("Ctrl+2"));
+				ctrlTwo.content = QStringLiteral("open s");
+				runtime->setKeypadEntries({ctrlTwo});
+
+				// Stand-ins for MainWindow's "Select World 2/3" actions. Qt retries an
+				// unmatched keypad key without Qt::KeypadModifier, which is how Ctrl+Numpad2 reached them.
+				int       worldShortcutCount = 0;
+				QShortcut selectWorldTwo(QKeySequence(QStringLiteral("Ctrl+2")), input);
+				QShortcut selectWorldThree(QKeySequence(QStringLiteral("Ctrl+3")), input);
+				for (QShortcut *shortcut : {&selectWorldTwo, &selectWorldThree})
+				{
+					shortcut->setContext(Qt::WindowShortcut);
+					connect(shortcut, &QShortcut::activated, this,
+					        [&worldShortcutCount] { ++worldShortcutCount; });
+				}
+				QSignalSpy sendSpy(&view, &WorldView::sendText);
+
+				QTest::keyClick(input, Qt::Key_2, Qt::ControlModifier | Qt::KeypadModifier);
+				QCoreApplication::processEvents();
+				QCOMPARE(worldShortcutCount, 0);
+				QCOMPARE(sendSpy.count(), 1);
+				QCOMPARE(sendSpy.at(0).at(0).toString(), QStringLiteral("open s"));
+
+				// No keypad entry: a blank line is sent and the digit is not typed into the command.
+				QTest::keyClick(input, Qt::Key_3, Qt::ControlModifier | Qt::KeypadModifier);
+				QCoreApplication::processEvents();
+				QCOMPARE(worldShortcutCount, 0);
+				QCOMPARE(sendSpy.count(), 2);
+				QVERIFY(sendSpy.at(1).at(0).toString().isEmpty());
+				QVERIFY(input->toPlainText().isEmpty());
+
+				// The top-row Ctrl+2 still selects the world.
+				QTest::keyClick(input, Qt::Key_2, Qt::ControlModifier);
+				QCoreApplication::processEvents();
+				QCOMPARE(worldShortcutCount, 1);
+				QCOMPARE(sendSpy.count(), 2);
+
+				// World keypad off: the digit is typed, and neither the entry nor the shortcut runs.
+				setTestWorldAttribute(QStringLiteral("keypad_enable"), QStringLiteral("0"));
+				QTest::keyClick(input, Qt::Key_2, Qt::ControlModifier | Qt::KeypadModifier);
+				QCoreApplication::processEvents();
+				QCOMPARE(worldShortcutCount, 1);
+				QCOMPARE(sendSpy.count(), 2);
+				QCOMPARE(input->toPlainText(), QStringLiteral("2"));
+			}
+		}
+
+		void ctrlKeypadOperatorsUseWorldKeypad()
+		{
+			resetTestState();
+			const ScopedTestStateReset cleanup;
+
+			WorldRuntime *const        runtime = runtimeForTest();
+			WorldView                  view;
+			view.resize(900, 640);
+			view.show();
+			setTestRuntimeObserver(view, runtime);
+			view.applyRuntimeSettings();
+			QPlainTextEdit *input = view.inputEditor();
+			QVERIFY(input);
+			input->setFocus(Qt::OtherFocusReason);
+			QTRY_VERIFY(input->hasFocus());
+
+			WorldRuntime::Keypad ctrlPlus;
+			ctrlPlus.attributes.insert(QStringLiteral("name"), QStringLiteral("Ctrl++"));
+			ctrlPlus.content = QStringLiteral("score");
+			runtime->setKeypadEntries({ctrlPlus});
+			QSignalSpy                sendSpy(&view, &WorldView::sendText);
+
+			constexpr std::array      keys{Qt::Key_Period, Qt::Key_Slash, Qt::Key_Asterisk, Qt::Key_Minus,
+                                      Qt::Key_Plus};
+			constexpr Qt::KeyboardModifiers ctrlKeypad = Qt::ControlModifier | Qt::KeypadModifier;
+			setTestWorldAttribute(QStringLiteral("keypad_enable"), QStringLiteral("1"));
+			for (const Qt::Key key : keys)
+				QTest::keyClick(input, key, ctrlKeypad);
+			QCOMPARE(sendSpy.count(), 5);
+			for (int i = 0; i < 4; ++i)
+				QVERIFY(sendSpy.at(i).at(0).toString().isEmpty());
+			QCOMPARE(sendSpy.at(4).at(0).toString(), QStringLiteral("score"));
+			QVERIFY(input->toPlainText().isEmpty());
+
+			setTestWorldAttribute(QStringLiteral("keypad_enable"), QStringLiteral("0"));
+			for (const Qt::Key key : keys)
+				QTest::keyClick(input, key, ctrlKeypad);
+			QCOMPARE(sendSpy.count(), 5);
+			QCOMPARE(input->toPlainText(), QStringLiteral("./*-+"));
+		}
+
+		void ctrlKeypadFromOutputTypesInCommandInputWhenKeypadIsOff()
+		{
+			resetTestState();
+			const ScopedTestStateReset cleanup;
+
+			WorldView                  view;
+			view.resize(900, 640);
+			view.show();
+			setTestRuntimeObserver(view, runtimeForTest());
+			view.setAllTypingToCommandWindow(false);
+			view.applyRuntimeSettings();
+			QCoreApplication::processEvents();
+			setTestWorldAttribute(QStringLiteral("keypad_enable"), QStringLiteral("0"));
+
+			QPlainTextEdit *input = view.inputEditor();
+			QVERIFY(input);
+			QTextBrowser *browser = findVisibleOutputBrowser(view);
+			QVERIFY(browser);
+			browser->setFocus(Qt::OtherFocusReason);
+			QTRY_VERIFY(!input->hasFocus());
+			QSignalSpy sendSpy(&view, &WorldView::sendText);
+
+			QTest::keyClick(browser->viewport(), Qt::Key_2, Qt::ControlModifier | Qt::KeypadModifier);
+			QCOMPARE(input->toPlainText(), QStringLiteral("2"));
+			QTRY_VERIFY(input->hasFocus());
+			QCOMPARE(sendSpy.count(), 0);
+		}
+
+		void ctrlKeypadLeavesShortcutsAloneInObserverWindow()
+		{
+			resetTestState();
+			const ScopedTestStateReset cleanup;
+
+			WorldView                  view;
+			view.resize(900, 640);
+			view.show();
+			setTestRuntimeObserver(view, runtimeForTest());
+			view.applyRuntimeSettings();
+			setTestWorldAttribute(QStringLiteral("keypad_enable"), QStringLiteral("1"));
+			QCoreApplication::processEvents();
+			QTextBrowser *browser = findVisibleOutputBrowser(view);
+			QVERIFY(browser);
+			browser->setFocus(Qt::OtherFocusReason);
+
+			int       worldShortcutCount = 0;
+			QShortcut selectWorldTwo(QKeySequence(QStringLiteral("Ctrl+2")), &view);
+			connect(&selectWorldTwo, &QShortcut::activated, this,
+			        [&worldShortcutCount] { ++worldShortcutCount; });
+			QSignalSpy sendSpy(&view, &WorldView::sendText);
+
+			QTest::keyClick(browser->viewport(), Qt::Key_2, Qt::ControlModifier | Qt::KeypadModifier);
+			QCOMPARE(worldShortcutCount, 0);
+			QCOMPARE(sendSpy.count(), 1);
+
+			// "New Window" views cannot send commands, so the key stays with the shortcut.
+			view.setPassiveBufferView(true);
+			QTest::keyClick(browser->viewport(), Qt::Key_2, Qt::ControlModifier | Qt::KeypadModifier);
+			QCOMPARE(worldShortcutCount, 1);
+			QCOMPARE(sendSpy.count(), 1);
+		}
+
+		void customShortcutWinsOverCtrlKeypadKey()
+		{
+			resetTestState();
+			const ScopedTestStateReset cleanup;
+			AppController              app;
+			app.setGlobalOptionString(QStringLiteral("Shortcut.Mapper"), QStringLiteral("Ctrl+5"));
+			app.setGlobalOptionString(QStringLiteral("Shortcut.DisplayStart"), QStringLiteral("Ctrl+6"));
+			app.setGlobalOptionString(QStringLiteral("Shortcut.World2"), QStringLiteral("Ctrl+2; Ctrl+F2"));
+
+			WorldRuntime *const runtime = runtimeForTest();
+			WorldView           view;
+			view.resize(900, 640);
+			view.show();
+			setTestRuntimeObserver(view, runtime);
+			view.applyRuntimeSettings();
+			view.applyShortcutPreferences();
+			view.setAllTypingToCommandWindow(true);
+			QPlainTextEdit *input = view.inputEditor();
+			QVERIFY(input);
+			input->setFocus(Qt::OtherFocusReason);
+			QTRY_VERIFY(input->hasFocus());
+
+			int       mapperCount = 0;
+			int       worldCount  = 0;
+			QShortcut mapper(QKeySequence(QStringLiteral("Ctrl+5")), &view);
+			QShortcut worldTwo(QKeySequence(QStringLiteral("Ctrl+2")), &view);
+			connect(&mapper, &QShortcut::activated, this, [&mapperCount] { ++mapperCount; });
+			connect(&worldTwo, &QShortcut::activated, this, [&worldCount] { ++worldCount; });
+			QSignalSpy                      sendSpy(&view, &WorldView::sendText);
+			constexpr Qt::KeyboardModifiers ctrlKeypad = Qt::ControlModifier | Qt::KeypadModifier;
+
+			// No entry: assigned shortcuts keep the key whether the keypad is on or off.
+			for (const QString &enabled : {QStringLiteral("1"), QStringLiteral("0")})
+			{
+				setTestWorldAttribute(QStringLiteral("keypad_enable"), enabled);
+				mapperCount = 0;
+				QTest::keyClick(input, Qt::Key_5, ctrlKeypad);
+				QTest::keyClick(input, Qt::Key_6, ctrlKeypad);
+				QCOMPARE(mapperCount, 1);
+				QCOMPARE(sendSpy.count(), 0);
+				QVERIFY(input->toPlainText().isEmpty());
+			}
+
+			// A default kept alongside a custom key is still a default, so the keypad wins.
+			setTestWorldAttribute(QStringLiteral("keypad_enable"), QStringLiteral("1"));
+			QTest::keyClick(input, Qt::Key_2, ctrlKeypad);
+			QCOMPARE(worldCount, 0);
+			QCOMPARE(sendSpy.count(), 1);
+
+			// The assigned shortcut also wins over a configured keypad entry; the plain key still sends its own.
+			WorldRuntime::Keypad ctrlFive;
+			ctrlFive.attributes.insert(QStringLiteral("name"), QStringLiteral("Ctrl+5"));
+			ctrlFive.content = QStringLiteral("look");
+			WorldRuntime::Keypad five;
+			five.attributes.insert(QStringLiteral("name"), QStringLiteral("5"));
+			five.content = QStringLiteral("score");
+			runtime->setKeypadEntries({ctrlFive, five});
+			mapperCount = 0;
+			QTest::keyClick(input, Qt::Key_5, ctrlKeypad);
+			QCOMPARE(mapperCount, 1);
+			QCOMPARE(sendSpy.count(), 1);
+			QTest::keyClick(input, Qt::Key_5, Qt::KeypadModifier);
+			QCOMPARE(mapperCount, 1);
+			QCOMPARE(sendSpy.count(), 2);
+			QCOMPARE(sendSpy.at(1).at(0).toString(), QStringLiteral("score"));
+		}
+
 		void windowsAltNumpadAcceleratorDoesNotInsertCommittedCharacter()
 		{
 #ifndef Q_OS_WIN
