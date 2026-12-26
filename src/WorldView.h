@@ -514,16 +514,28 @@ class WorldView : public QWidget
 		 * @brief Returns whether the world's `keypad_enable` option is on.
 		 * @return `true` when keypad keys send the world's keypad entries.
 		 */
-		[[nodiscard]] bool        isWorldKeypadEnabled() const;
+		[[nodiscard]] bool         isWorldKeypadEnabled() const;
 		/**
-		 * @brief Returns whether a key event is Ctrl plus a numeric-keypad digit.
-		 *
-		 * These keys belong to the world keypad (MUSHclient's Ctrl+0..Ctrl+9 entries), not to the
-		 * Ctrl+digit "Select World" shortcuts that Qt would otherwise match them against.
+		 * @brief Returns the character of a Ctrl+keypad key (`0`-`9` `.` `/` `*` `-` `+`).
 		 * @param event Key event to inspect.
-		 * @return `true` when the key is Ctrl (no Alt or Meta) plus a keypad digit.
+		 * @return Keypad character, or a null character when the event is not Ctrl plus a keypad key.
 		 */
-		[[nodiscard]] static bool isCtrlKeypadDigit(const QKeyEvent *event);
+		[[nodiscard]] static QChar ctrlKeypadCharacter(const QKeyEvent *event);
+		/**
+		 * @brief Returns whether a Ctrl+keypad key belongs to this world's keypad.
+		 *
+		 * Claimed keys preempt default shortcuts such as Ctrl+digit "Select World". A shortcut the user
+		 * assigned always keeps the key, even when the world has a keypad entry for it.
+		 * @param event Key event to inspect.
+		 * @return `true` when keypad handling should preempt Qt shortcuts.
+		 */
+		[[nodiscard]] bool         claimsCtrlKeypadKey(const QKeyEvent *event) const;
+		/**
+		 * @brief Handles a claimed Ctrl+keypad key that was not sent, typing it when the keypad is off.
+		 * @param event Key event to process.
+		 * @return `true` when the key is consumed.
+		 */
+		bool                       handleUnsentCtrlKeypadKey(QKeyEvent *event);
 		/**
 		 * @brief Returns whether a key event is claimed by command option settings.
 		 * @param event Key event to inspect.
@@ -3796,6 +3808,7 @@ class WorldView : public QWidget
 		QList<QKeySequence>                        m_outputSplitStartShortcuts;
 		QList<QKeySequence>                        m_outputSplitEndShortcuts;
 		QList<QKeySequence>                        m_recallLastWordShortcuts;
+		QList<QKeySequence>                        m_customShortcuts;
 		std::array<OutputReviewBindings, static_cast<std::size_t>(OutputReviewAction::Count)>
 		                                           m_outputReviewBindings;
 		bool                                       m_confirmBeforeReplacingTyping{false};
